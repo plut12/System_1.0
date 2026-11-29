@@ -46,4 +46,11 @@ python run.py status
 
 ## 获取归档代码
 
-在 GitHub 的 `codex/archive-system-1.1` 分支下载源码，解压后进入仓库根目录。
+在存放项目的父目录运行以下命令。
+
+```powershell
+git clone --branch codex/archive-system-1.1 https://github.com/plut12/System_1.0.git System_1.1
+Set-Location .\System_1.1
+```
+
+首次检出后按文首步骤启动。
