@@ -1,0 +1,5 @@
+common:
+  security:
+    authorizationEnabled: true
+log:
+  level: warn

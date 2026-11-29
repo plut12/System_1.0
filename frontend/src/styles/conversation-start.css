@@ -1,0 +1,49 @@
+/* 新会话的输入区居中，已有记录的会话仍将输入区固定在底部。 */
+.conversation-main.chat-start,.agent-chat.chat-start{overflow-y:auto;overscroll-behavior:contain;gap:22px}
+.chat-start::before,.chat-start::after{content:'';flex:1 0 18px;min-height:18px}
+.chat-start::before{order:-2}.chat-start::after{order:4}
+.chat-layout .chat-start>.chat-landing,.chat-layout .chat-start>.conversation-content,.chat-layout .agent-chat.chat-start>.agent-chat-messages{order:0;flex:0 0 auto;overflow:visible;height:auto;min-height:0;padding:0}
+.chat-layout .chat-start .conversation-content>.n-spin-content{height:auto}
+.chat-layout .chat-start .message-list{padding:0;overflow:visible;height:auto;min-height:0}
+.chat-start .message-thread{min-height:0}
+.chat-layout .chat-start .chat-welcome{padding:12px 20px 0}
+.chat-start .chat-welcome-mark{margin-bottom:18px}
+.chat-start .chat-welcome-modes{margin-top:18px}
+.chat-layout .chat-start>.conversation-composer{order:1;flex:0 0 auto;margin:0 auto;padding:0}
+.chat-layout .chat-start .chat-composer textarea{min-height:76px}
+.chat-start>.chat-suggestions,.chat-start>.agent-chat-suggestions{order:2;flex:0 0 auto;margin:0 auto;padding:0}
+.chat-layout .agent-chat.chat-start .agent-chat-welcome{margin:0 auto;padding:12px 20px 0}
+.agent-chat.chat-start .agent-chat-welcome>p{margin-bottom:0}
+.agent-chat-suggestions{width:calc(100% - 2 * var(--chat-gutter));max-width:var(--composer-width)}
+.agent-chat-suggestions .agent-chat-example:first-child{margin-top:0}
+
+/* 已选能力标签紧跟添加按钮。 */
+.conversation-composer{container:composer / inline-size}
+.chat-composer-toolbar .composer-tools{flex:0 1 auto;gap:5px;min-width:0;flex-wrap:wrap}
+.chat-composer-toolbar .composer-add{flex-shrink:0}
+.chat-composer-toolbar .composer-mode-context,.chat-composer-toolbar .composer-agent-context,.chat-composer-toolbar .composer-skill-context{margin:0;flex-shrink:0}
+.chat-composer-toolbar .composer-context-button{display:inline-flex;align-items:center;gap:6px;min-height:32px;max-width:190px;padding:5px 8px;border:0;border-radius:7px;background:var(--accent-soft);color:var(--accent);font-size:12px;white-space:nowrap}
+.chat-composer-toolbar .composer-context-button>span{padding:0;background:none;overflow:hidden;text-overflow:ellipsis}
+.chat-composer-toolbar .composer-context-button:hover{background:var(--surface-hover)}
+.chat-composer-toolbar .composer-skill-chip{max-width:200px;min-height:32px;padding:5px 8px}
+.chat-composer-toolbar .composer-submit-tools{margin-left:auto;flex-shrink:0}
+.chat-composer .composer-skill-unavailable{margin:8px 4px 0;font-size:11px}
+@container composer (max-width:570px){
+ .chat-composer-toolbar{flex-wrap:wrap!important;row-gap:7px}
+ .chat-composer-toolbar .composer-tools{max-width:100%}
+ .chat-composer-toolbar .composer-context-button{max-width:180px}
+}
+@media(max-width:760px){
+ .conversation-main.chat-start,.agent-chat.chat-start{gap:17px}
+ .chat-start::before,.chat-start::after{flex-basis:12px;min-height:12px}
+ .chat-layout .chat-start .chat-composer textarea{min-height:66px}
+ .chat-composer-toolbar .composer-context-button{font-size:11px;gap:4px}
+ .chat-composer-toolbar .composer-skill-chip{max-width:170px;font-size:11px}
+ .chat-layout .chat-start .chat-welcome h1{font-size:24px}
+ .agent-chat.chat-start .agent-chat-welcome h2{font-size:22px}
+}
+@media(max-height:620px){
+ .chat-start .chat-welcome-mark,.agent-chat.chat-start .agent-chat-welcome>.agent-avatar{display:none}
+ .chat-layout .chat-start .chat-welcome,.chat-layout .agent-chat.chat-start .agent-chat-welcome{padding-top:0}
+ .agent-chat.chat-start .agent-chat-welcome h2{margin-top:0}
+}

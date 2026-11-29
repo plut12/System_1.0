@@ -1,0 +1,79 @@
+@import './academic.css';
+.academic-conversation { flex:1; width:100%; min-width:0; height:100%; min-height:0; display:flex; flex-direction:column; color:#28435b; overflow:hidden; }
+.academic-conversation-header { display:flex; width:100%; align-items:center; justify-content:space-between; gap:16px; padding-right:14px; }
+.academic-conversation-header > div:first-child { position:absolute; left:50%; transform:translateX(-50%); max-width:calc(100% - 210px); min-width:0; text-align:center; display:flex; flex-direction:column; }
+.academic-conversation-header span { display:flex; align-items:center; justify-content:center; gap:5px; color:#2579af; font-size:11px; }
+.academic-conversation-header strong { font-size:15px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:44vw; }
+.academic-conversation-header > div:last-child { display:flex; gap:4px; align-items:center; margin-left:auto; pointer-events:auto; }
+.academic-conversation-scroll { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:28px 24px 16px; }
+.academic-chat-transcript { max-width:870px; margin:0 auto; }
+.academic-chat-welcome { text-align:center; padding:32px 16px 28px; }
+.academic-chat-welcome > svg { color:#237cb4; margin-bottom:16px; }
+.academic-chat-welcome h1 { margin:0 0 13px; font-family:var(--font-ui); font-weight:500; font-size:31px; letter-spacing:.04em; }
+.academic-chat-welcome p { color:#7990a3; font-size:13px; line-height:1.9; margin:0; }
+.academic-conversation-empty { overflow:auto; }
+.academic-conversation-empty .academic-conversation-scroll { flex:0 0 auto; overflow:visible; padding-top:clamp(35px,8vh,100px); }
+.academic-conversation .conversation-composer { flex-shrink:0; width:min(920px,100%); align-self:center; padding:0 24px 12px; box-sizing:border-box; }
+.academic-conversation .chat-composer { border-color:#bbd2e7; }
+.academic-conversation .composer-hint { font-size:10px; }
+.academic-chat-template-chip { display:flex; gap:7px; align-items:center; background:#edf5fb; color:#297dab; border-radius:5px; font-size:12px; padding:6px 9px; margin:0 0 9px; width:fit-content; max-width:100%; }
+.academic-chat-template-chip strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.academic-chat-template-chip span { font-size:10px; opacity:.7; }
+.academic-chat-template-chip button,.academic-chat-pending-source button { border:0; background:transparent; color:inherit; cursor:pointer; display:flex; padding:1px; }
+.academic-chat-pending-source { display:flex; gap:7px; align-items:center; font-size:12px; margin-bottom:8px; color:#6a8194; }
+.academic-chat-tool { display:flex; gap:5px; align-items:center; background:transparent; border:0; padding:5px; color:#547c9b; cursor:pointer; white-space:nowrap; font-size:12px; }
+.academic-chat-tool:disabled { opacity:.5; cursor:default; }
+.academic-chat-templates { width:min(872px,calc(100% - 48px)); margin:8px auto 32px; }
+.academic-chat-templates > div:first-child { display:flex; justify-content:space-between; align-items:center; gap:12px; font-size:13px; margin:0 0 15px; }
+.academic-chat-templates > div:first-child span { font-size:11px; color:#91a0ae; }
+.academic-chat-template-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+.academic-chat-template-card { border:1px solid #e1e8ef; background:#fff; border-radius:10px; text-align:left; padding:17px; color:#304a5f; cursor:pointer; min-width:0; transition:border-color .15s,background .15s; }
+.academic-chat-template-card.selected { border-color:#469cda; background:#f7fbff; box-shadow:0 0 0 2px #eaf5fe; }
+.academic-chat-template-card:hover { border-color:#82b5d5; }
+.academic-chat-template-card > div { display:flex; justify-content:space-between; color:#8b9aab; font-size:10px; gap:8px; }
+.academic-chat-template-card > div span:last-child { color:#317eab; background:#f1f7fa; border-radius:4px; padding:1px 5px; }
+.academic-chat-template-card h3 { font-family:var(--font-ui); font-size:17px; font-weight:600; margin:23px 0 20px; line-height:1.5; }
+.academic-chat-template-card p { font-size:10px; color:#8295a6; margin:7px 0; }
+.academic-chat-template-card footer { display:flex; justify-content:space-between; font-size:11px; color:#4282aa; border-top:1px solid #edf2f6; padding-top:13px; margin-top:21px; }
+.academic-chat-message { margin:0 0 27px; min-width:0; }
+.academic-chat-message.user { display:flex; flex-direction:column; align-items:flex-end; }
+.academic-chat-user-text { max-width:88%; padding:12px 17px; white-space:pre-wrap; overflow-wrap:anywhere; border-radius:14px 14px 3px 14px; background:#edf5fc; font-size:14px; line-height:1.8; }
+.academic-chat-message time { display:block; font-size:10px; color:#9ba9b6; margin-top:8px; }
+.academic-chat-assistant-label { display:flex; align-items:center; gap:8px; margin-bottom:13px; color:#3675a3; font-size:13px; }
+.academic-chat-assistant-label small { font-size:10px; color:#94a4b3; margin-left:auto; }
+.academic-chat-message .markdown-reply { font-size:14px; }
+.academic-chat-stage-card { border:1px solid #dce7f1; border-radius:11px; padding:23px; margin:22px 0; background:#fff; }
+.academic-chat-stage-card > div:first-child { display:flex; gap:8px; align-items:center; }
+.academic-chat-stage-card > div:first-child span { font-size:11px; color:#92a0ad; margin-left:auto; }
+.academic-chat-stage-card ol { padding-left:24px; font-size:13px; }
+.academic-chat-stage-card li { margin:15px 0; }
+.academic-chat-stage-card li p { color:#8b9baa; font-size:12px; margin:4px 0; }
+.academic-chat-stage-card .n-button { margin-right:9px; }
+.academic-chat-warning { color:#8495a5; font-size:12px; line-height:1.8; }
+.academic-chat-section { border-bottom:1px solid #e7edf3; padding:14px 0; font-size:13px; line-height:1.9; }
+.academic-chat-section summary { display:flex; align-items:center; gap:15px; font-weight:600; cursor:pointer; }
+.academic-chat-section summary small { font-weight:400; color:#93a4b3; }
+.academic-chat-section summary::before { content:'＋'; color:#79a2bf; }
+.academic-chat-section[open] summary::before { content:'－'; }
+.academic-chat-section p { overflow-wrap:anywhere; }
+.academic-chat-table { overflow-x:auto; }
+.academic-chat-table table { border-collapse:collapse; min-width:100%; }
+.academic-chat-table td,.academic-chat-table th { border:1px solid #dae4ed; padding:8px; }
+.academic-chat-downloads,.academic-chat-attachments { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0 22px; }
+.academic-chat-field { display:block; margin:16px 0; font-size:13px; color:#49657d; }
+.academic-chat-field > .n-input,.academic-chat-field > .n-input-number { margin-top:7px; }
+.academic-chat-rewrite-target { width:145px; font-size:11px; }
+.academic-chat-error { padding:0 24px; max-width:920px; width:100%; box-sizing:border-box; align-self:center; }
+.academic-chat-inspector-tabs { display:flex; gap:8px; margin-bottom:22px; flex-wrap:wrap; }
+.academic-chat-inspector-item { border-bottom:1px solid #e5ecf2; padding:18px 0; font-size:13px; }
+.academic-chat-inspector-item blockquote { margin:14px 0; border-left:2px solid #80acc8; padding:12px 16px; background:#f6f9fc; line-height:1.9; }
+.academic-chat-loading,.academic-chat-waiting { font-size:13px; color:#90a0ae; }
+.academic-chat-waiting { animation:academic-wait 1.8s ease-in-out infinite; }
+@keyframes academic-wait { 50% { opacity:.5; } }
+@media(max-width:1050px) { .academic-chat-template-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:620px) { .academic-conversation-scroll { padding:20px 12px 12px; } .academic-conversation .conversation-composer { padding:0 12px 8px; } .academic-chat-template-grid { grid-template-columns:1fr; } .academic-chat-templates { width:calc(100% - 24px); } .academic-chat-welcome h1 { font-size:26px; } .academic-chat-templates > div:first-child span { display:none; } .academic-chat-stage-card { padding:16px; } .academic-chat-stage-card > div:first-child { flex-wrap:wrap; } .academic-conversation-header > div:last-child .n-button:first-child { font-size:10px; padding:0 3px; } .academic-chat-rewrite-target { width:110px; } .academic-chat-user-text { max-width:94%; } }
+@media(prefers-reduced-motion:reduce) { .academic-chat-waiting { animation:none; } }
+
+.academic-evidence-selected { background:#f1f7fc; outline:2px solid #8cb9d7; outline-offset:4px; }
+
+@media(max-width:620px) { .chat-layout .academic-conversation .chat-composer-toolbar { flex-wrap:wrap; } .academic-conversation .composer-tools { flex-wrap:wrap; } .academic-conversation .composer-submit-tools { margin-left:auto; } }

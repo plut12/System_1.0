@@ -1,0 +1,62 @@
+.composer-skill-context { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 7px; }
+.composer-skill-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 6px 8px; background: var(--accent-soft); color: var(--text-muted); border-radius: 7px; font-size: 12px; }
+.composer-skill-chip > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.composer-skill-chip > small { flex-shrink: 0; font-size: 10px; color: var(--text-muted); }
+.composer-skill-chip > svg { flex-shrink: 0; }
+.composer-skill-chip > button { display: inline-flex; flex-shrink: 0; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 2px; }
+.composer-skill-chip > button:disabled { cursor: not-allowed; opacity: .5; }
+.composer-agent-context .composer-agent-badge { display: inline-flex; align-items: center; max-width: 100%; padding: 0; border: 1px solid var(--border-accent); border-radius: 8px; background: var(--accent-soft); overflow: hidden; }
+.composer-agent-badge > button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
+.composer-agent-badge .composer-agent-label { min-width: 0; padding: 6px 9px; }
+.composer-agent-label > span { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-agent-label > svg { flex-shrink: 0; }
+.composer-agent-badge .composer-agent-remove { width: 30px; flex-shrink: 0; padding: 0; border-left: 1px solid var(--border-accent); }
+.composer-agent-badge > button:hover { background: var(--surface-hover); }
+.composer-agent-badge > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
+.composer-agent-badge > button:disabled { opacity: .5; cursor: not-allowed; }
+.composer-expert-actions { box-sizing: border-box; width: 280px; max-width: calc(100vw - 28px); padding: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text-primary); box-shadow: 0 12px 40px rgb(23 43 67 / 16%); }
+.composer-expert-actions-heading { display: flex; align-items: center; gap: 8px; padding: 10px; color: var(--accent); font-size: 13px; }
+.composer-expert-actions-heading strong { font-weight: 500; overflow-wrap: anywhere; }
+.composer-expert-actions > button { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-height: 52px; padding: 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.composer-expert-actions > button > svg { margin-top: 2px; flex-shrink: 0; }
+.composer-expert-actions > button:hover { background: var(--accent-soft); color: var(--accent); }
+.composer-expert-actions > button small { display: block; margin-top: 3px; color: var(--text-muted); font-size: 11px; line-height: 1.6; }
+.composer-expert-actions > button:disabled { opacity: .5; cursor: not-allowed; }
+.composer-expert-actions > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.composer-expert-actions > p { padding: 10px 10px 2px; margin: 6px 0; border-top: 1px solid var(--border-soft); color: var(--text-muted); font-size: 11px; line-height: 1.7; }
+@media (max-width: 640px) { .composer-agent-badge > button { min-height: 44px; } .composer-agent-badge .composer-agent-remove { width: 44px; } .composer-agent-label > span { max-width: 130px; } }
+.composer-knowledge-more { min-height: 32px; padding: 6px 10px; border: 1px solid var(--border-accent); border-radius: 7px; background: var(--surface); color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.composer-knowledge-more:hover { background: var(--accent-soft); }
+.composer-knowledge-more:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.composer-knowledge-more:disabled { cursor: not-allowed; opacity: .5; }
+.composer-skill-unavailable { color: var(--warning); font-size: 11px; line-height: 1.7; }
+.composer-skill-picker { max-width: 100%; }
+.composer-skill-popover.n-popover { box-sizing: border-box; width: 350px; max-width: calc(100vw - 28px); }
+.qa-workspace .composer-submit.composer-run { width: auto; min-width: 70px; padding: 0 11px; border-radius: 18px; gap: 3px; font-size: 12px; }
+.composer-skill-picker-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
+.composer-skill-picker-heading strong { font-size: 14px; color: var(--text-secondary); }
+.composer-skill-picker-heading > span { font-size: 11px; color: var(--text-muted); }
+.composer-skill-options { max-height: 280px; overflow-y: auto; margin-top: 8px; }
+.composer-skill-options > button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 6px; border: 0; background: transparent; text-align: left; color: var(--text-muted); cursor: pointer; border-radius: 6px; }
+.composer-skill-options > button:hover, .composer-skill-options > button[aria-selected="true"] { background: var(--accent-soft); }
+.composer-skill-options > button:disabled { opacity: .5; cursor: not-allowed; }
+.composer-skill-options > button > svg { flex-shrink: 0; }
+.composer-skill-options > button > span { min-width: 0; flex: 1; }
+.composer-skill-options strong { display: block; font-size: 12px; font-weight: 500; }
+.composer-skill-options small { display: block; font-size: 10px; line-height: 1.8; color: var(--text-muted); overflow-wrap: anywhere; }
+.composer-skill-options strong > small { display: inline; margin-left: 7px; }
+.composer-skill-options p { font-size: 12px; line-height: 1.9; padding: 10px 5px; color: var(--text-muted); }
+.composer-skill-directory { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 10px 3px 2px; border: 0; border-top: 1px solid var(--border-soft); color: var(--text-muted); background: none; cursor: pointer; font-size: 11px; }
+.composer-skill-directory > svg { transform: rotate(-90deg); }
+.answer-skill { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--text-muted); font-size: 11px; margin-bottom: 9px; }
+.answer-skill > strong { font-weight: 500; }
+.answer-skill > span:last-child { margin-left: 5px; color: var(--text-muted); }
+.composer-skill-chip > button:focus-visible, .composer-skill-options > button:focus-visible { outline: 2px solid var(--border-accent); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .composer-skill-popover.n-popover { width: min(280px, calc(100vw - 80px)); }
+  .chat-layout .composer-tool > svg:last-child:not(:first-child) { display: none; }
+  .chat-layout .qa-workspace .composer-submit.composer-run { width: 34px; min-width: 34px; padding: 0; }
+  .chat-layout .qa-workspace .composer-submit.composer-run > span { display: none; }
+  .composer-skill-picker-heading > span { font-size: 10px; }
+  .composer-skill-chip { font-size: 11px; }
+}

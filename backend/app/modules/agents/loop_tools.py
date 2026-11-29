@@ -1,0 +1,689 @@
+"""自规划循环的能力白名单；没有 shell、动态导入或跨成员文件访问。"""
+import asyncio
+import hashlib
+import io
+import json
+import re
+from typing import Literal
+from uuid import UUID
+from xml.etree import ElementTree
+
+import httpx
+from fastapi import HTTPException
+from pydantic import Field, ValidationError, field_validator, model_validator
+from sqlalchemy import select
+
+from app.core.config import get_settings
+from app.core.db import SessionFactory, set_memory_scope
+from app.integrations.models import ModelCallError
+from app.integrations.storage import object_storage
+from app.models.catalog import Agent, Skill
+from app.models.entities import FileAsset
+from app.models.tasks import TaskAction
+from app.modules.agents.loop_contracts import Strict, ReflectInput
+from app.modules.agents.material_memory import MaterialNote
+from app.services import definition_catalog as definitions, chat_skills
+
+
+class Search(Strict):
+    query: str = Field(min_length=1, max_length=300)
+    source: Literal['arxiv', 'crossref', 'wikipedia', 'github'] = 'arxiv'
+    limit: int = Field(default=5, ge=1, le=8)
+
+    # 空白检索词不能退化成整个资料源的最新列表。
+    @field_validator('query')
+    @classmethod
+    def meaningful_query(cls, value):
+        if not value.strip():
+            raise ValueError('请输入检索词')
+        return value.strip()
+
+
+class ReadFile(Strict):
+    file_id: UUID
+    offset: int = Field(default=0, ge=0, strict=True)
+    max_characters: int = Field(default=10000, ge=500, le=12000, strict=True)
+
+
+class SaveFile(Strict):
+    name: str = Field(min_length=1, max_length=100)
+    content: str = Field(min_length=1, max_length=60000)
+
+
+class Delegate(Strict):
+    task: str = Field(min_length=1, max_length=6000)
+    context: str = Field(default='', max_length=12000)
+    title: str = Field(default='任务报告', min_length=1, max_length=120)
+    target_length: int = Field(default=1800, ge=300, le=6000)
+
+
+class SkillInput(Strict):
+    skill_key: str = Field(min_length=1, max_length=64)
+    task: str = Field(min_length=1, max_length=6000)
+    context: str = Field(default='', max_length=12000)
+
+
+class LoadSkill(Strict):
+    skill_key: str = Field(min_length=1, max_length=64)
+
+
+class PackageResource(Strict):
+    path: str = Field(min_length=1, max_length=256)
+    skill_key: str = Field(default='', max_length=64)
+
+
+class WriteDocumentSection(Strict):
+    title: str = Field(min_length=1, max_length=120)
+    instructions: str = Field(min_length=1, max_length=6000)
+    target_characters: int = Field(ge=300, le=6000)
+    source_action_ids: list[UUID] = Field(default_factory=list, max_length=24)
+
+    # 去除字段首尾空白，拒绝空的章节写作参数。
+    @field_validator('title', 'instructions')
+    @classmethod
+    def meaningful(cls, value):
+        if not value.strip():
+            raise ValueError('标题和写作要求不能为空')
+        return value.strip()
+
+    # 拒绝重复的来源动作标识，保证同一证据不会重复占用章节引用额度。
+    @field_validator('source_action_ids')
+    @classmethod
+    def unique_sources(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('来源动作不能重复')
+        return value
+
+
+class AssembleDocument(Strict):
+    title: str = Field(min_length=1, max_length=120)
+    section_action_ids: list[UUID] = Field(min_length=1, max_length=40)
+
+    # 规范化组稿文本字段，拒绝只含空白的参数。
+    @field_validator('title')
+    @classmethod
+    def meaningful(cls, value):
+        if not value.strip():
+            raise ValueError('标题不能为空')
+        return value.strip()
+
+    # 检查组稿请求的章节文件标识唯一，防止同一章节被重复拼接。
+    @field_validator('section_action_ids')
+    @classmethod
+    def unique_sections(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError('章节动作不能重复')
+        return value
+
+
+class ExportInput(Strict):
+    action_id: UUID | None = None
+    source_action_id: UUID | None = None
+    file_id: UUID | None = None
+    message_id: UUID | None = None
+    conversation_file_id: UUID | None = None
+    format: Literal['docx', 'pdf']
+
+    # 校验输出来源的互斥关系，确保一次导出明确指定一个来源。
+    @model_validator(mode='after')
+    def one_source(self):
+        if sum(value is not None for value in (self.action_id, self.source_action_id, self.file_id, self.message_id, self.conversation_file_id)) != 1:
+            raise ValueError('请选择一个来源动作或Markdown文件')
+        return self
+
+
+TOOL_SCHEMAS = {'record_material_note': MaterialNote, 'web_search': Search, 'read_file': ReadFile, 'save_markdown': SaveFile,
+                'execute_skill': SkillInput, 'export_document': ExportInput,
+                'write_document_section': WriteDocumentSection, 'assemble_document': AssembleDocument,
+                'load_skill': LoadSkill, 'read_package_resource': PackageResource}
+TOOL_PERMISSIONS = {'record_material_note': {'files:read'}, 'web_search': set(), 'list_files': {'files:read'}, 'read_file': {'files:read'},
+                    'save_markdown': {'files:write'}, 'execute_skill': {'skills:use'}, 'export_document': {'files:write'},
+                    'write_document_section': {'files:write'}, 'assemble_document': {'files:write'},
+                    'load_skill': {'skills:use'}, 'read_package_resource': {'skills:use'}}
+TOOL_DESCRIPTIONS = {
+    'record_material_note': '保存可追溯材料笔记；arguments={source_action_id,quote,finding}。来源为本任务成功read_file动作，quote必须逐字来自该段原文，finding是待核实解读，不能当成已验证事实。',
+    'web_search': '从 arxiv/crossref/wikipedia/github 检索公开资料。arguments={query,source,limit}，需用户允许联网；返回真实标题、摘要和来源链接。arxiv 普通关键词按 AND 组合，短语加双引号，也支持 all:/ti:/abs: 等原生布尔表达式；不要把年份当普通关键词。学术自然语言查询可选 crossref。空结果应简化检索条件或换源；来源连续失败或重复返回相同条目时必须换源。',
+    'list_files': '列出当前成员文件空间中的 ready 文件；arguments={}。',
+    'read_file': '读取本人ready文件，支持PDF、DOCX、XLSX、PPTX、文本、CSV及图片OCR，最大20MiB；arguments={file_id,offset?,max_characters?}，每次500至12000字符，默认10000。返回正文、页码位置、total_characters和next_offset；长文按next_offset继续，不把摘录当全文。',
+    'save_markdown': '将正文新建为本人文件空间的 Markdown 交付物；arguments={name,content}，不会覆盖原文件，由执行权限策略决定是否确认。',
+    'execute_skill': '执行目录中一个纯文本 Skill；arguments={skill_key,task,context}，返回真实模型结果。',
+    'write_document_section': '独立纯文本生成一个完整章节并保存Markdown；arguments={title,instructions,target_characters,source_action_ids?}，target_characters为300..6000，来源为本任务成功web_search/read_file/record_material_note动作，省略则使用已有证据；附件保留文件hash与原文偏移；返回文件ID、hash及摘要，不在决策JSON中写正文。由执行权限策略决定是否确认。',
+    'assemble_document': '按顺序读取本任务成功write_document_section动作的完整文件，组合成一篇Markdown；arguments={title,section_action_ids}，动作ID唯一，最多40节。返回完整文件ID、hash、长度，不使用截断观察。由执行权限策略决定是否确认。',
+    'export_document': '将本任务已保存的完整Markdown导出DOCX/PDF；arguments={file_id,format}。也兼容已完成文稿子代理的{action_id,format}或{source_action_id,format}，来源三选一。由执行权限策略决定是否确认。',
+    'load_skill': '加载目录内一个Skill的冻结规程，不发起额外生成。arguments={skill_key}；随后按方法继续使用实际工具。',
+    'read_package_resource': '只读当前专家包或已获准Skill包的文本资源。arguments={path,skill_key?}；path使用package资源索引中的精确相对路径，不能使用服务器路径。'}
+
+
+# 只向模型列出权限允许且已有执行实现的工具、专家和纯文本技能。
+def available(db, org, allowed, *, profile=None):
+    tools = [{'name': key, 'description': TOOL_DESCRIPTIONS[key],
+              'parameters': TOOL_SCHEMAS[key].model_json_schema() if key in TOOL_SCHEMAS else
+                  {'type': 'object', 'properties': {}, 'additionalProperties': False}}
+             for key, permissions in TOOL_PERMISSIONS.items() if permissions.issubset(allowed)]
+    agents = [{'key': 'research', 'name': '资料分析子代理'}, {'key': 'reviewer', 'name': '独立审阅子代理'}]
+    if 'skills:use' in allowed:
+        member_keys = {item['key'] for item in (profile or {}).get('package', {}).get('agents', [])}
+        for row in db.scalars(select(Agent).where(Agent.org_id == org, Agent.is_enabled, Agent.deleted_at.is_(None))):
+            if not row.is_visible and row.key not in member_keys:
+                continue
+            if row.key == (profile or {}).get('key'):
+                continue
+            if row.executor_key in {'manuscript', 'workbuddy'} and definitions.executable(row, definitions.linked(db, row), allowed):
+                agents.append({'key': row.key, 'name': row.name, 'description': row.description})
+    skills = []
+    if 'skills:use' in allowed:
+        skills = [{'key': row.key, 'name': row.name, 'description': row.description} for row in db.scalars(
+            select(Skill).where(Skill.org_id == org, Skill.is_enabled, Skill.is_visible, Skill.deleted_at.is_(None)))
+            if chat_skills.support(row)['chat_available'] and set(row.required_permissions).issubset(allowed)]
+    return tools, agents, skills
+
+
+# 旧检查点沿用当时的显式审批节点。
+# 识别涉及外部检索、文件写入和导出等需要进入审批判断的工具。
+def needs_approval(name):
+    return name in {'web_search', 'save_markdown', 'write_document_section', 'assemble_document', 'export_document'}
+
+
+def frozen_skill(db, run, row):
+    """本轮执行固定所用方法，数据库中的最新记录只用于核对其使用权限。"""
+    candidates = list((run.request.get('_expert') or {}).get('skills', []))
+    if default := run.request.get('_default_skill'):
+        candidates.append(default)
+    if saved := run.request.get('_selection', {}).get('_skill'):
+        candidates.insert(0, saved)
+    for previous in db.scalars(select(TaskAction).where(TaskAction.org_id == run.org_id,
+            TaskAction.owner_id == run.owner_id, TaskAction.run_id == run.id,
+            TaskAction.name.in_(['load_skill', 'execute_skill', 'read_package_resource']))
+            .order_by(TaskAction.position)):
+        if previous.arguments.get('_skill'):
+            candidates.append(previous.arguments['_skill'])
+    return next((saved for saved in candidates if saved.get('id') == str(row.id)), None) or chat_skills.freeze(row)
+
+
+# 验证参数并在事务内冻结定义，模型不能自行传入内部指令快照或动态执行器。
+def validate_action(db, run, action, allowed):
+    if action.name == 'read_knowledge_excerpt' and action.action == 'tool':
+        refs = run.request.get('handoff', {}).get('refs', [])
+        number = action.arguments.get('number')
+        if (set(action.arguments) != {'number'} or type(number) is not int or not 1 <= number <= len(refs)
+                or 'rag:read' not in allowed):
+            raise ModelCallError('TASK_TOOL_ARGUMENTS', '只能读取本次交接的知识引文')
+        return {'number': number}
+    if action.action == 'reflect':
+        # 旧版或模型生成的反思响应可能将候选答案放在 content 字段。
+        # 仅规范化字段位置，随后仍须交给实际审阅器检查。
+        arguments = action.arguments
+        if not arguments and action.content:
+            arguments = {'candidate': action.content}
+        try:
+            values = ReflectInput.model_validate(arguments).model_dump(mode='json', exclude_none=True)
+            if action.content and action.content != values.get('candidate'):
+                raise ValueError('反思正文冲突')
+            return values
+        except (ValidationError, ValueError):
+            raise ModelCallError('TASK_REFLECTION_ARGUMENTS',
+                '反思动作缺少有效候选正文或字段冲突。请使用 action="reflect"，'
+                'arguments={"candidate":"完整交付正文"}或{"candidate_file_id":"已保存Markdown文件UUID"}二选一；arguments.candidate 必须为1至30000字符的非空字符串，'
+                '不要提供passed或其他参数；content若存在须与candidate完全相同。') from None
+    try:
+        if action.action == 'delegate':
+            values = Delegate.model_validate(action.arguments).model_dump(mode='json')
+            if action.name not in {'research', 'reviewer'} or run.request.get('_selection', {}).get('action') == 'delegate':
+                if 'skills:use' not in allowed:
+                    raise ValueError()
+                row = definitions.by_key(db, run.org_id, action.name)
+                root = run.request.get('_expert') or {}
+                saved = next((item for item in root.get('package', {}).get('agents', []) if item['key'] == row.key), None)
+                if not row.is_visible and not saved:
+                    raise ValueError()
+                if row.executor_key not in {'manuscript', 'workbuddy'} or row.key == root.get('key'):
+                    raise ValueError()
+                if saved:
+                    if str(row.id) != str(saved['id']):
+                        raise ValueError()
+                    values['_definition'] = {**root, **{key: saved[key] for key in
+                        ('id', 'key', 'name', 'version', 'instructions')},
+                        'package': {**root['package'], 'agent_name': saved.get('source_name', row.key)}}
+                    definitions.check_snapshot(db, run.org_id, values['_definition'], allowed)
+                else:
+                    pinned = run.request.get('_selection', {}).get('_definition')
+                    if pinned and pinned['key'] == row.key:
+                        definitions.check_snapshot(db, run.org_id, pinned, allowed)
+                        values['_definition'] = pinned
+                    else:
+                        values['_definition'] = definitions.snapshot(db, row, allowed)
+            return values
+        if action.name not in TOOL_PERMISSIONS or not TOOL_PERMISSIONS[action.name].issubset(allowed):
+            raise ValueError()
+        if action.name == 'list_files':
+            if action.arguments:
+                raise ValueError()
+            return {}
+        values = TOOL_SCHEMAS[action.name].model_validate(action.arguments).model_dump(mode='json', exclude_none=True)
+        if action.name == 'export_document' and (values.get('message_id') or values.get('conversation_file_id')):
+            chosen = run.request.get('_selection', {})
+            if (chosen.get('action') != 'export_document' or chosen.get('source_message_id') != values.get('message_id')
+                    or chosen.get('source_file_id') != values.get('conversation_file_id')
+                    or chosen['key'] != 'export-' + values['format']):
+                raise ValueError()
+        if action.name == 'record_material_note':
+            from app.modules.agents.material_memory import freeze_note
+            values['_material_note'] = freeze_note(db, run, values)
+        if action.name == 'web_search' and run.state.get('search_health', {}).get(values['source'], {}).get('blocked'):
+            raise ModelCallError('TASK_TOOL_ARGUMENTS', '此资料源已连续失败或没有新结果，本任务暂停该来源；请从 search_status 中选择未暂停来源，或向用户说明证据限制')
+        if action.name in {'execute_skill', 'load_skill'} or (action.name == 'read_package_resource' and values.get('skill_key')):
+            row = db.scalar(select(Skill).where(Skill.org_id == run.org_id, Skill.key == values['skill_key'],
+                Skill.is_enabled, Skill.is_visible, Skill.deleted_at.is_(None)))
+            if not row or not chat_skills.support(row)['chat_available'] or not set(row.required_permissions).issubset(allowed):
+                raise ValueError()
+            values['_skill'] = frozen_skill(db, run, row)
+            if not set(values['_skill'].get('required_permissions', [])).issubset(allowed):
+                raise ValueError()
+            if action.name == 'load_skill' and len(values['_skill']['instructions']) > 24000:
+                raise ModelCallError('TASK_SKILL_TOO_LARGE', '技能正文超过本次方法加载上限，请拆分技能后重试')
+        if action.name == 'read_package_resource':
+            from app.modules.workbuddy.runtime import resource_text
+            if values.get('skill_key'):
+                saved = values['_skill']
+                package = {'resources': saved.get('resources', {}),
+                           'sha256': (saved.get('resource') or {}).get('sha256')}
+            else:
+                package = run.request.get('_expert', {}).get('package', {})
+                if not package:
+                    raise ValueError()
+            values['_resource'] = resource_text(package, values['path'])
+        return values
+    except (ValidationError, ValueError, KeyError, HTTPException):
+        raise ModelCallError('TASK_TOOL_ARGUMENTS', '能力不存在、参数不合法或没有使用权限') from None
+
+
+# 每次真正调用前复核文件、技能或专家权限；撤销发生后不沿用旧授权快照。
+def check_access(db, run, action, allowed):
+    if action.name == 'export_document' and (action.arguments.get('message_id') or action.arguments.get('conversation_file_id')):
+        selected_export_source(db, run, action.arguments, allowed)
+    needed = ({'rag:read'} if action.name == 'read_knowledge_excerpt' and run.request.get('handoff')
+              else TOOL_PERMISSIONS.get(action.name, {'__unregistered__'}))
+    if action.kind == 'tool' and not needed.issubset(allowed):
+        raise ModelCallError('TASK_ACCESS_REVOKED', '当前工具使用权限已撤销')
+    if action.arguments.get('candidate_file_id') or (action.name == 'export_document' and action.arguments.get('file_id')):
+        from app.modules.agents.document_workspace import artifact_metadata
+        if action.kind == 'reflect' and 'files:read' not in allowed:
+            raise ModelCallError('TASK_ACCESS_REVOKED', '文件读取权限已撤销')
+        artifact_metadata(db, run, action.arguments.get('candidate_file_id') or action.arguments['file_id'])
+    if action.kind == 'tool' and action.name == 'read_file':
+        file = db.get(FileAsset, UUID(action.arguments['file_id']))
+        if not file or file.org_id != run.org_id or file.owner_id != run.owner_id or file.status != 'ready':
+            raise ModelCallError('TASK_FILE_UNAVAILABLE', '原始文件已删除或不可用')
+        if file.custodian_kb_id or file.knowledge_dependencies:
+            raise ModelCallError('TASK_FILE_UNAVAILABLE', '受控知识资料请通过知识问答或学术材料入口使用')
+    if action.name == 'record_material_note':
+        from app.modules.agents.material_memory import validate_entries
+        validate_entries(db, run, [action.arguments['_material_note']])
+    if action.name == 'write_document_section' or action.kind == 'reflect':
+        from app.modules.agents.material_memory import attachment_entry, validate_entries
+        query = select(TaskAction).where(TaskAction.run_id == run.id, TaskAction.org_id == run.org_id,
+            TaskAction.owner_id == run.owner_id, TaskAction.status == 'completed',
+            TaskAction.name.in_(['read_file', 'record_material_note']))
+        if action.arguments.get('source_action_ids'):
+            query = query.where(TaskAction.id.in_([UUID(str(value)) for value in action.arguments['source_action_ids']]))
+        materials = [entry for row in db.scalars(query) if (entry := attachment_entry(row)) is not None]
+        if materials and 'files:read' not in allowed:
+            raise ModelCallError('TASK_ACCESS_REVOKED', '附件读取权限已撤销')
+        validate_entries(db, run, materials)
+    profile = action.arguments.get('_definition')
+    if profile:
+        if 'skills:use' not in allowed:
+            raise ModelCallError('TASK_ACCESS_REVOKED', '专家技能使用权限已撤销')
+        definitions.check_snapshot(db, run.org_id, profile, allowed)
+    if skill := action.arguments.get('_skill'):
+        check_skill_access(db, run, skill, allowed)
+
+
+def check_skill_access(db, run, skill, allowed):
+    row = db.get(Skill, UUID(skill['id']))
+    if ('skills:use' not in allowed or not row or row.org_id != run.org_id or not row.is_enabled or row.deleted_at
+            or not set(row.required_permissions).issubset(allowed)
+            or not set(skill.get('required_permissions', [])).issubset(allowed)):
+        raise ModelCallError('TASK_ACCESS_REVOKED', '技能已停用或使用权限已撤销')
+
+
+# 普通关键词显式使用 AND，避免 arXiv 默认 OR 加日期排序变成无关最新论文列表；原生字段查询保持原义。
+def arxiv_query(query):
+    query = query.strip()
+    if re.search(r'\b(?:all|ti|au|abs|co|jr|cat|rn|id|submittedDate|lastUpdatedDate):', query):
+        return query
+    terms = re.findall(r'"[^"\n]+"|[()]|[^\s"()]+', query)
+    parts = []
+    for term in terms:
+        if term in {'AND', 'OR', 'ANDNOT', ')'}:
+            parts.append(term)
+            continue
+        if parts and parts[-1] not in {'AND', 'OR', 'ANDNOT', '('}:
+            parts.append('AND')
+        parts.append('(' if term == '(' else 'all:"' + term.strip('"').replace('\\', '') + '"')
+    if not parts or all(part in {'AND', 'OR', 'ANDNOT', '(', ')'} for part in parts):
+        raise ModelCallError('TASK_TOOL_ARGUMENTS', '检索条件为空，请提供关键词或短语')
+    return ' '.join(parts)
+
+
+# 将连续失败、空结果和重复条目记录为来源健康度；暂停只影响当前运行，不改变全局资料源配置。
+def record_search_health(state, arguments, result, error):
+    source = arguments.get('source', 'arxiv')
+    health = state.setdefault('search_health', {}).setdefault(source, {})
+    if health.get('blocked'):
+        return  # 即使重放历史动作，本次运行中已暂停的检索仍应保持暂停。
+    if error:
+        health['failures'] = health.get('failures', 0) + 1
+        health['last_code'] = result.get('code', 'TASK_SEARCH_FAILED')
+        health['blocked'] = health['failures'] >= 2
+        return
+    health['failures'] = 0
+    health.pop('last_code', None)
+    items = result.get('items', [])
+    signature = hashlib.sha256(json.dumps(sorted(str(item.get('url') or item.get('title', '')) for item in items)).encode()).hexdigest()
+    health['unchanged'] = health.get('unchanged', 0) + 1 if signature == health.get('signature') else 0
+    health['empty'] = health.get('empty', 0) + 1 if not items else 0
+    health['signature'] = signature
+    health['blocked'] = health['unchanged'] >= 2 or health['empty'] >= 2
+
+
+# 只访问固定公开 HTTPS 检索端点，禁用代理和跳转，限制时间及响应体积。
+async def search(values):
+    query, source, limit = values['query'], values.get('source', 'arxiv'), values.get('limit', 5)
+    endpoints = {
+        'arxiv': ('https://export.arxiv.org/api/query', {'search_query': arxiv_query(query) if source == 'arxiv' else '', 'max_results': limit, 'sortBy': 'relevance', 'sortOrder': 'descending'}),
+        'crossref': ('https://api.crossref.org/works', {'query': query, 'rows': limit}),
+        'wikipedia': ('https://en.wikipedia.org/w/api.php', {'action': 'query', 'list': 'search', 'srsearch': query, 'srlimit': limit, 'format': 'json'}),
+        'github': ('https://api.github.com/search/repositories', {'q': query, 'per_page': limit}),
+    }
+    url, parameters = endpoints[source]
+    try:
+        async with httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False,
+                                     headers={'User-Agent': 'HaigongWorkspace/1.0 (research tool)'}) as client:
+            async with client.stream('GET', url, params=parameters) as response:
+                if response.status_code != 200:
+                    raise ModelCallError('TASK_SEARCH_FAILED', f'公开检索服务返回 HTTP {response.status_code}，请更换资料源或稍后重试')
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > 1024 * 1024:
+                        raise ModelCallError('TASK_SEARCH_TOO_LARGE', '检索结果过大，请缩小范围')
+        if source == 'arxiv':
+            root = ElementTree.fromstring(data)
+            ns = {'a': 'http://www.w3.org/2005/Atom'}
+            items = [{'title': row.findtext('a:title', '', ns).strip(), 'url': row.findtext('a:id', '', ns),
+                      'published': row.findtext('a:published', '', ns), 'summary': row.findtext('a:summary', '', ns)[:4000]}
+                     for row in root.findall('a:entry', ns)]
+        else:
+            body = json.loads(data)
+            if not isinstance(body, dict):
+                raise ValueError('Expected a search response object')
+            if source == 'crossref':
+                works = body.get('message', {}).get('items', [])
+                if not isinstance(works, list) or any(not isinstance(row, dict) or
+                        not isinstance(row.get('title', []), list) for row in works):
+                    raise ValueError('Invalid search entries')
+                items = [{'title': (row.get('title') or [''])[0], 'url': row.get('URL', ''),
+                          'summary': (row.get('abstract') or '')[:4000], 'published': row.get('published', {})}
+                         for row in works]
+            elif source == 'github':
+                items = [{'title': row['full_name'], 'url': row['html_url'], 'summary': row.get('description'),
+                          'stars': row['stargazers_count'], 'updated_at': row['updated_at']} for row in body.get('items', [])]
+            else:
+                items = [{'title': row['title'], 'url': 'https://en.wikipedia.org/?curid=' + str(row['pageid']),
+                          'summary': re.sub('<[^>]+>', '', row.get('snippet', ''))} for row in body.get('query', {}).get('search', [])]
+        if source == 'arxiv' and any(item['url'].startswith('http://arxiv.org/api/errors') or item['title'].lower() == 'error' for item in items):
+            raise ModelCallError('TASK_SEARCH_QUERY_INVALID', 'arXiv 拒绝了检索表达式，请简化关键词或更换资料源')
+        return {'source': source, 'query': query, 'query_version': 2, 'effective_query': parameters.get('search_query', query), 'items': items[:limit],
+                'note': '检索摘要与元数据；不代表已阅读全文或独立核实全部结论' + ('；没有匹配结果，请简化条件或更换资料源' if not items else '')}
+    except httpx.TimeoutException:
+        raise ModelCallError('TASK_SEARCH_TIMEOUT', '当前资料源连接超时，请更换资料源，勿反复重试同一来源') from None
+    except httpx.HTTPStatusError as error:
+        raise ModelCallError('TASK_SEARCH_FAILED', f'当前资料源返回 HTTP {error.response.status_code}，请更换资料源') from None
+    except httpx.HTTPError:
+        raise ModelCallError('TASK_SEARCH_UNAVAILABLE', '当前网络无法连接此资料源，请选择其他来源') from None
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ElementTree.ParseError):
+        raise ModelCallError('TASK_SEARCH_FAILED', '资料源响应格式无效，请更换来源') from None
+
+
+# 在成员作用域只读取本人文件元数据，结果不会暴露其他成员的文件。
+def list_files(snapshot):
+    with SessionFactory.begin() as db:
+        set_memory_scope(db, snapshot['org_id'], snapshot['owner_id'])
+        rows = db.scalars(select(FileAsset).where(FileAsset.org_id == snapshot['org_id'], FileAsset.owner_id == snapshot['owner_id'],
+            FileAsset.in_file_space, FileAsset.status == 'ready', FileAsset.custodian_kb_id.is_(None), FileAsset.knowledge_dependencies == []).order_by(FileAsset.created_at.desc()).limit(40))
+        return {'files': [{'id': str(row.id), 'name': row.name, 'size_bytes': row.size_bytes} for row in rows]}
+
+
+# 文件字节读取在事务外执行，读取前后的授权由 Worker 检查点保护。
+def read_file(snapshot, values):
+    from app.modules.agents import task_files
+    return task_files.read(snapshot, values)
+
+
+# 固定文件 ID 保证幂等，按租约隔离对象键，过期执行器不能覆盖新产物。
+def save_artifact(job, ident, values, fmt='md', document=None, markdown_text=None):
+    from app.modules.agents.document_workspace import operation
+    from app.modules.agents.execution_diagnostics import artifact_step
+    ident = UUID(str(ident))
+    with artifact_step('artifact_render'):
+        if fmt == 'md':
+            content = values['content'].encode('utf-8')
+            mime = 'text/markdown; charset=utf-8'
+        else:
+            # 保存 Markdown 不依赖 PDF 或 DOCX 渲染模块成功加载。
+            from app.integrations.document_export import docx_bytes, pdf_bytes
+            from app.modules.agents.manuscript.contracts import Manuscript
+            if markdown_text is not None:
+                from app.modules.agents.document_workspace import markdown_document
+                doc = markdown_document(markdown_text, values['name'])
+            else:
+                doc = Manuscript.model_validate(document)
+            content = docx_bytes(doc) if fmt == 'docx' else pdf_bytes(doc)
+            mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' if fmt == 'docx' else 'application/pdf'
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', ' ', values['name']).strip(' .')[:95] or '任务交付'
+    if not name.lower().endswith('.' + fmt):
+        name += '.' + fmt
+    key = f'tasks/{job["org_id"]}/{job["owner_id"]}/{job["run_id"]}/{ident}/{job["lease_token"]}.{fmt}'
+    bucket = get_settings().minio_bucket
+    with artifact_step('artifact_preflight'), SessionFactory.begin() as db:
+        run, _ = operation(db, job, ident)
+        existing = db.get(FileAsset, ident)
+        if existing:
+            if (existing.org_id != job['org_id'] or existing.owner_id != job['owner_id'] or existing.status != 'ready'
+                    or existing.custodian_kb_id or existing.knowledge_dependencies != run.request.get('knowledge_dependencies', [])):
+                raise ModelCallError('TASK_FILE_UNAVAILABLE', '已保存文件不可用')
+            if fmt == 'md' and existing.sha256 != hashlib.sha256(content).hexdigest():
+                raise ModelCallError('TASK_DOCUMENT_CHANGED', '已发布正文与恢复检查点不一致')
+            return {'file': {'id': str(existing.id), 'name': existing.name, 'size_bytes': existing.size_bytes,
+                             'status': existing.status, 'sha256': existing.sha256}}
+    try:
+        with artifact_step('artifact_upload'):
+            object_storage().put_object(bucket, key, io.BytesIO(content), len(content), content_type=mime)
+        with artifact_step('artifact_publish'), SessionFactory.begin() as db:
+            run, _ = operation(db, job, ident)
+            row = FileAsset(id=ident, org_id=run.org_id, owner_id=run.owner_id, name=name, bucket=bucket,
+                knowledge_dependencies=run.request.get('knowledge_dependencies', []),
+                object_key=key, size_bytes=len(content), sha256=hashlib.sha256(content).hexdigest(), content_type=mime, status='ready')
+            db.add(row)
+            db.flush()
+            result = {'file': {'id': str(row.id), 'name': row.name, 'size_bytes': row.size_bytes,
+                               'status': 'ready', 'sha256': row.sha256}}
+        return result
+    except BaseException:
+        # 每个租约使用独立对象键；旧执行器清理时不会删除新租约发布的产物。
+        try:
+            with SessionFactory.begin() as db:
+                set_memory_scope(db, job['org_id'], job['owner_id'])
+                saved = db.get(FileAsset, ident)
+                referenced = saved is not None and saved.object_key == key
+            if not referenced:
+                object_storage().remove_object(bucket, key)
+        except Exception:
+            pass  # 无法确认提交结果时保留对象，优先避免误删已发布文件。
+        raise
+
+
+# 使用当前模型独立运行子代理；文稿专家按真实定义执行规划、起草、审校三阶段。
+async def delegate(job, snapshot, action):
+    from app.modules.agents.loop_model import text_call
+    from app.modules.agents.manuscript.pipeline import generate
+    from app.modules.agents.manuscript.contracts import Manuscript
+    from app.modules.agents.manuscript.contracts import markdown
+    from app.services import task_runs as runs
+    args = action['arguments']
+    if action['name'] in {'research', 'reviewer'} and not args.get('_definition'):
+        instruction = '你是资料分析子代理。梳理证据、比较方法、给出来源与缺口。' if action['name'] == 'research' else '你是独立审阅子代理。只对原要求中的事实缺口和遗漏提出建议，不新增验收门槛。最多列5条问题，800字以内，不复述报告全文。'
+        if action['name'] == 'reviewer':
+            return await text_call(snapshot, instruction, args['task'], args.get('context', ''), output_tokens=1800, max_characters=6000)
+        return await text_call(snapshot, instruction, args['task'], args.get('context', ''), output_tokens=4096, max_characters=18000)
+    profile = args['_definition']
+    if profile.get('executor_key') == 'workbuddy':
+        from app.modules.workbuddy.runtime import child_instructions
+        await asyncio.to_thread(runs.progress, job, f'角色委派：{profile["name"]}', 'delegating')
+        result = await text_call(snapshot, child_instructions(profile), args['task'], args.get('context', ''),
+                                 output_tokens=4096, max_characters=18000)
+        return {**result, 'agent': profile['name'], 'agent_key': profile['key'],
+                'definition_version': profile['version'], 'package_sha256': profile.get('package', {}).get('sha256'),
+                'execution_mode': 'bounded_role_delegation'}
+    brief = {'title': args['title'], 'requirements': args['task'], 'kind': 'report', 'audience': '相关工作负责人',
+             'tone': 'formal', 'target_length': args['target_length'], 'reference_text': args.get('context', '')}
+    checkpoints = {key: value for key, value in action['result'].items() if key in {'outline', 'draft', 'review'}}
+    for stage, key in [('planning', 'outline'), ('drafting', 'draft'), ('reviewing', 'review')]:
+        if key not in checkpoints:
+            await asyncio.to_thread(runs.progress, job, f'子 Agent {profile["name"]}：{stage}', 'delegating')
+            value, _ = await generate(stage, snapshot['connection'], snapshot['window'], brief,
+                checkpoints.get('outline'), checkpoints.get('draft'), definition=profile)
+            await asyncio.to_thread(runs.child_checkpoint, job, action['id'], key, value)
+            checkpoints[key] = value
+    document = checkpoints['review']['document']
+    return {**checkpoints, 'document': document, 'content': markdown(Manuscript.model_validate(document)), 'agent': profile['name']}
+
+
+# 仅在本运行和当前授权下匹配成功的同来源同参数检索，命中时返回原动作标识以保留来源链。
+def cached_search(job, arguments):
+    from app.modules.agents.research_budget import allowed_tool, query_key
+    from app.services.task_runs import locked
+    with SessionFactory.begin() as db:
+        run, _, _ = locked(db, job)
+        if not allowed_tool(run.state, 'web_search'):
+            raise ModelCallError('TASK_RESEARCH_LIMIT', '检索阶段已结束，请使用已保存资料形成文稿或明确缺口')
+        key = query_key(arguments)
+        for previous in db.scalars(select(TaskAction).where(TaskAction.run_id == run.id,
+                TaskAction.org_id == run.org_id, TaskAction.owner_id == run.owner_id,
+                TaskAction.kind == 'tool', TaskAction.name == 'web_search',
+                TaskAction.status == 'completed').order_by(TaskAction.position)):
+            if query_key(previous.arguments) == key:
+                # 旧版 arXiv 宽泛 OR 查询结果不能作为当前检索证据复用。
+                if arguments.get('source', 'arxiv') == 'arxiv' and previous.result.get('query_version', 1) < 2:
+                    continue
+                return {**previous.result, 'cache_hit': True, 'cached_action_id': str(previous.id)}
+    return None
+
+
+# 从冻结的技能记录中选出允许展示的标识、版本和资源摘要作为工具观察。
+def loaded_skill_observation(saved):
+    return {'skill': {key: saved[key] for key in ('key', 'name', 'version', 'sha256')},
+            'loaded': True, 'base_path': saved.get('base_path', ''),
+            'resource_paths': sorted(saved.get('resources', {}))[:200],
+            'note': '完整规程已加入后续模型的loaded_skill_methods；参考文件请按需读取。'}
+
+
+# 按白名单选择真实实现；不能由模型名称映射到任意 Python 函数。
+async def execute(job, snapshot, action):
+    if not action.get('id') or not job.get('run_id'):
+        raise ModelCallError('TASK_ACTION_CHANGED', '工具执行缺少有效运行与动作检查点')
+    from app.modules.agents.document_workspace import operation
+    # 在独立短事务中复核本次动作与租约，防止外部操作继续使用失效授权。
+    def verify():
+        with SessionFactory.begin() as db:
+            operation(db, job, action['id'])
+    await asyncio.to_thread(verify)
+    from app.modules.agents import loop_model
+    args, name = action['arguments'], action['name']
+    if action['kind'] == 'reflect':
+        if args.get('candidate_file_id'):
+            from app.modules.agents.document_workspace import reflect_file
+            return await reflect_file(job, snapshot, action)
+        return await loop_model.reflect(snapshot, args['candidate'])
+    if action['kind'] == 'delegate':
+        return await delegate(job, snapshot, action)
+    if name == 'read_knowledge_excerpt':
+        from app.services.evidence_handoffs import read_excerpt
+        # 定位已批准的交接来源，复核访问并读回限定引文，使工具仅处理选定范围。
+        def read_selected():
+            with SessionFactory.begin() as db:
+                run, _ = operation(db, job, action['id'])
+                source = read_excerpt(db, run.org_id, run.request['handoff']['refs'][args['number'] - 1])
+                return {key: value for key, value in source.items() if key != 'excerpt'}
+        return await asyncio.to_thread(read_selected)
+    if name == 'record_material_note':
+        return {'material_note': args['_material_note'], 'summary': '已保存原文引用与待核实解读'}
+    if name == 'web_search':
+        cached = await asyncio.to_thread(cached_search, job, args)
+        if cached is not None:
+            return cached
+        return await search(args)
+    if name == 'list_files':
+        return await asyncio.to_thread(list_files, snapshot)
+    if name == 'read_file':
+        return await asyncio.to_thread(read_file, snapshot, args)
+    if name == 'save_markdown':
+        return await asyncio.to_thread(save_artifact, job, action['id'], args)
+    if name in {'write_document_section', 'assemble_document'}:
+        from app.modules.agents import document_workspace
+        return await getattr(document_workspace, name)(job, snapshot, action)
+    if name == 'execute_skill':
+        result = await loop_model.text_call(snapshot, args['_skill']['instructions'], args['task'], args.get('context', ''))
+        return {**result, 'skill': {key: args['_skill'][key] for key in ('key', 'name', 'version', 'sha256')}}
+    if name == 'load_skill':
+        return loaded_skill_observation(args['_skill'])
+    if name == 'read_package_resource':
+        return args['_resource']
+    if name == 'export_document':
+        if args.get('message_id') or args.get('conversation_file_id'):
+            from app.modules.agents.document_workspace import operation, read_markdown_object
+            with SessionFactory.begin() as db:
+                run, _ = operation(db, job, action['id'])
+                from app.services.agent_runs import permissions
+                source = selected_export_source(db, run, args, permissions(db, run.org_id, run.owner_id))
+                if args.get('message_id'):
+                    content = source.content
+                    name = '会话稿件-' + args['message_id'][:8]
+            if args.get('conversation_file_id'):
+                content = await asyncio.to_thread(read_markdown_object, source)
+                name = source['file']['name'][:-3]
+            return await asyncio.to_thread(save_artifact, job, action['id'],
+                {'name': name}, args['format'], markdown_text=content)
+        if args.get('file_id'):
+            from app.modules.agents.document_workspace import export_markdown
+            return await export_markdown(job, action)
+        with SessionFactory.begin() as db:
+            from app.services import task_runs as runs
+            run, _, _ = runs.locked(db, job)
+            previous = db.scalar(select(TaskAction).where(TaskAction.id == UUID(args.get('action_id') or args['source_action_id']), TaskAction.run_id == run.id,
+                TaskAction.org_id == run.org_id, TaskAction.owner_id == run.owner_id, TaskAction.status == 'completed', TaskAction.kind == 'delegate'))
+            document = previous.result.get('document') if previous else None
+        if not document:
+            raise ModelCallError('TASK_DOCUMENT_UNAVAILABLE', '请选择本任务已完成文稿子 Agent 的动作 ID')
+        return await asyncio.to_thread(save_artifact, job, action['id'], {'name': document['title']}, args['format'], document)
+    raise ModelCallError('TASK_TOOL_UNAVAILABLE', '工具尚未注册')
+
+
+def selected_export_source(db, run, args, allowed):
+    from app.models.entities import Conversation
+    from app.modules.agents.turn_capabilities import source_message, source_artifact
+    selection = run.request.get('_selection', {})
+    if (selection.get('source_message_id') != args.get('message_id') or selection.get('source_file_id') != args.get('conversation_file_id')
+            or selection.get('key') != 'export-' + args['format']):
+        raise ModelCallError('CAPABILITY_SOURCE_UNAVAILABLE', '导出来源已改变')
+    conversation = db.get(Conversation, run.conversation_id)
+    if args.get('conversation_file_id'):
+        meta = source_artifact(db, conversation, UUID(args['conversation_file_id']), allowed)
+        if meta['sha256'] != selection.get('source_sha256'):
+            raise ModelCallError('CAPABILITY_SOURCE_UNAVAILABLE', '稿件已经改变，请重新选择')
+        return meta
+    source = source_message(db, conversation, UUID(args['message_id']), allowed)
+    if hashlib.sha256(source.content.encode()).hexdigest() != selection.get('source_sha256'):
+        raise ModelCallError('CAPABILITY_SOURCE_UNAVAILABLE', '原回复已经改变，请重新选择')
+    return source

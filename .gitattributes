@@ -1,0 +1,3 @@
+infra/init-db.sh text eol=lf
+backend/app/modules/evaluations/data/** -text
+assets/experts/*.zip binary

@@ -1,0 +1,15 @@
+.answer-actions, .qa-workspace .answer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; }
+.answer-actions .answer-action-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 32px; height: 32px; padding: 7px; border: 0; border-radius: 7px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.answer-actions .answer-action-icon:hover:not(:disabled), .answer-actions .answer-action-icon:focus-visible { color: var(--accent); background: var(--surface-hover); }
+.answer-actions .answer-action-icon:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.answer-actions .answer-action-icon.selected { color: var(--accent); background: var(--accent-soft); }
+.answer-action-icon.selected svg { fill: currentColor; fill-opacity: .12; }
+.answer-actions .answer-action-icon:disabled { opacity: .45; cursor: not-allowed; }
+.answer-action-tooltip.n-popover { background: #243a54; color: #fff; padding: 5px 9px; font-size: 12px; border-radius: 6px; }
+.answer-share-modal { max-height: calc(100dvh - 32px); }
+.answer-share-modal > .n-card__content { overflow-y: auto; max-height: calc(100dvh - 115px); }
+.agent-chat-turn > .answer-actions { margin: 12px 0 7px; }
+@media (max-width: 760px) { .answer-share-modal .modal-actions { gap: 7px; flex-wrap: wrap; } }
+@media (pointer: coarse), (max-width: 760px) {
+  .answer-actions .answer-action-icon { width: 44px; height: 44px; }
+}

@@ -1,0 +1,52 @@
+/* 所有页面共用同一视口框架；聊天样式只负责消息和输入区，避免改变公共导航及页头的尺寸。 */
+.app-shell {
+  --sidebar-width: 240px;
+  --topbar-height: 56px;
+  --page-height: calc(100dvh - var(--topbar-height));
+  --page-gutter: 32px;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.app-shell.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+.sidebar-collapsed .desktop-sidebar { display: none; }
+.sidebar {
+  display: flex; flex-direction: column; position: static; height: 100%; min-height: 0;
+  padding: 22px 12px 0; overflow: hidden;
+  background: var(--sidebar); border-right: 1px solid var(--border-soft);
+}
+.brand { display: flex; align-items: center; gap: 9px; padding: 0 10px; font-size: 20px; font-weight: 600; white-space: nowrap; letter-spacing: -.5px; flex-shrink: 0; }
+.brand-mark { display: inline-flex; align-items: center; justify-content: center; width: 33px; height: 33px; border-radius: 10px; background: var(--blue); color: var(--on-accent); }
+.brand-light { font-weight: 500; margin-left: 3px; }
+.new-chat { display: flex; align-items: center; gap: 9px; flex-shrink: 0; width: calc(100% - 4px); margin: 22px 2px 12px; padding: 10px 12px; border: 1px solid var(--border-accent); border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-weight: 500; transition: background .15s; }
+.new-chat > span { display: none; }
+.primary-nav { flex-shrink: 0; }
+.nav-item { display: flex; align-items: center; gap: 10px; min-height: 37px; padding: 8px 12px; margin: 2px 0; border-radius: 9px; color: var(--text-muted); font-size: 13px; }
+.history-section { flex: 1; min-height: 0; margin-top: 24px; padding-bottom: 10px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.sidebar-caption { display: block; padding: 0 12px; margin-bottom: 8px; color: var(--text-muted); font-size: 11px; letter-spacing: .03em; }
+.history-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); }
+.history-item { display: block; padding: 8px 12px; margin: 2px 0; border-radius: 8px; font-size: 13px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-date-group h3 { padding: 0 12px; margin: 15px 0 5px; font-size: 11px; }
+.dated-history-item { padding: 8px 12px; }
+.dated-history-item > time { margin-top: 3px; font-size: 10px; }
+.sidebar-bottom { flex-shrink: 0; margin-top: auto; padding-top: 8px; }
+.sidebar-bottom .account { margin-top: 0; padding: 14px 8px; }
+.main-shell { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
+.topbar { display: flex; align-items: center; flex: 0 0 var(--topbar-height); height: var(--topbar-height); padding: 0 18px; gap: 5px; position: relative; border-bottom: 1px solid var(--border-soft); background: var(--reading); }
+.topbar > .icon-button { position: relative; z-index: 2; width: 34px; height: 34px; flex-shrink: 0; }
+#main-content { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.content-page { padding: 32px var(--page-gutter) 40px; }
+.management-page { padding: 32px var(--page-gutter) 40px; }
+.capability-catalog { width: 100%; max-width: none; padding-inline: var(--page-gutter); }
+
+@media (max-width: 1100px) {
+  .app-shell { --sidebar-width: 220px; --page-gutter: 24px; }
+}
+@media (max-width: 760px) {
+  .app-shell { grid-template-columns: minmax(0, 1fr); --page-gutter: 16px; }
+  .desktop-sidebar { display: none; }
+  .topbar { padding-inline: 10px; }
+  .content-page, .management-page { padding-block: 24px 32px; }
+}

@@ -1,0 +1,24 @@
+/* 问答、专家文稿和文档预览共用正文阅读样式。 */
+.markdown-reply .assistant-markdown { min-width: 0; overflow-wrap: anywhere; }
+.markdown-reply .assistant-markdown > :first-child { margin-top: 0; }
+.markdown-reply .assistant-markdown > :last-child { margin-bottom: 0; }
+.markdown-reply .assistant-markdown h4,
+.markdown-reply .assistant-markdown h5,
+.markdown-reply .assistant-markdown h6 { font-size: 1em; line-height: 1.6; margin: 20px 0 10px; color: var(--text-primary); }
+.markdown-reply .assistant-markdown hr { border: 0; border-top: 1px solid var(--border-soft); margin: 24px 0; }
+.markdown-reply .assistant-markdown blockquote { margin-inline: 0; border-radius: 0 8px 8px 0; }
+.markdown-reply .assistant-markdown li > p { margin: 6px 0; }
+.markdown-reply .assistant-markdown pre { tab-size: 4; overscroll-behavior-x: contain; }
+.markdown-reply .assistant-markdown table { border-collapse: separate; border-spacing: 0; overscroll-behavior-x: contain; }
+.markdown-reply .assistant-markdown th { text-align: left; font-weight: 600; }
+.markdown-reply .assistant-markdown td { border-top: 1px solid var(--border-soft); }
+.markdown-reply .assistant-markdown .math-block { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 12px 16px; margin: 18px 0; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-sunken); overscroll-behavior-x: contain; }
+.markdown-reply .assistant-markdown .katex { font-size: 1.08em; overflow-wrap: normal; text-indent: 0; }
+.markdown-reply .assistant-markdown .math-inline { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; padding-block: 2px; }
+.markdown-reply .assistant-markdown .katex-display { margin: 0; padding: 4px 0; overflow-x: auto; overflow-y: hidden; }
+.markdown-reply .assistant-markdown .math-block .katex-display { overflow: visible; width: max-content; min-width: 100%; }
+.markdown-reply .assistant-markdown .math-fallback { white-space: pre-wrap; color: var(--text-secondary); }
+.markdown-reply .math-block:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .markdown-reply .assistant-markdown .math-block { padding: 10px; margin: 14px 0; }
+}

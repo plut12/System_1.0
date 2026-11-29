@@ -1,0 +1,517 @@
+<!-- 管理会话输入、模型与专家选择、附件和语音输入，并向会话页面提交草稿。 -->
+<script setup lang="ts">
+import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { NButton, NCheckbox, NInput, NModal, NPagination, NPopover, NSelect, NSpin, NTooltip, useMessage } from 'naive-ui'
+import { ArrowUp, Check, ChevronDown, FilePenLine, FileText, FolderOpen, Layers, ListChecks, MessageCircle, Mic, MicOff, RefreshCw, Settings2, Sparkles, Square, Undo2, X } from 'lucide-vue-next'
+import ComposerAddMenu from './ComposerAddMenu.vue'
+import ExpertPickerModal from './ExpertPickerModal.vue'
+import PermissionModeControl from './PermissionModeControl.vue'
+import KnowledgePickerModal from './KnowledgePickerModal.vue'
+import { api, formatBytes, type Page } from '../api/client'
+import type { Attachment, ChatMode, ChatModel, ChatSkill } from '../api/conversation'
+import { enhancePrompt } from '../api/promptEnhancement'
+import { useAuth } from '../stores/auth'
+import type { KnowledgeBase } from '../api/rag'
+import { useSpeechInput } from '../composables/useSpeechInput'
+import { textLength } from '../lib/textLength'
+
+const props = defineProps<{
+  draft: string; attachments: Attachment[]; modelId: string | null; models: ChatModel[]; scopeKey: string
+  busy: boolean; modelSaving: boolean; optionsLoading: boolean; optionsError: string; unavailableModel: boolean
+  readAttachments?: boolean
+  askFilesEnabled?: boolean
+  conversationId?: string
+  generating: boolean; stopping?: boolean; allowDraftWhileBusy?: boolean
+  turnPicker?: boolean; turnLabel?: string
+  agent?: { name: string; key?: string }
+  agentFiles?: boolean; attachmentSubmitLabel?: string; placeholder?: string; hint?: string; agentSettingsLabel?: string; agentFilesUnavailableReason?: string
+  agentChangeDisabledReason?: string
+  skills?: ChatSkill[]; selectedSkill?: ChatSkill | null
+  mode?: ChatMode
+  knowledge?: KnowledgeBase[]; knowledgeIds?: string[]
+  applyKnowledge?: (ids: string[]) => Promise<void>
+}>()
+const emit = defineEmits<{
+  'turn-picker': [filter?: 'expert' | 'skill']
+  'update:readAttachments': [value: boolean]
+  'update:draft': [value: string]; 'update:attachments': [value: Attachment[]]; 'model-change': [value: string | null]
+  save: []; 'save-only': []; stop: []; 'refresh-models': []; 'upload-state': [value: boolean]
+  'agent-settings': []
+  'agent-change': [key: string]
+  'agent-remove': []
+  'skill-change': [value: string | null]
+  'mode-change': [mode: ChatMode]
+  'knowledge-change': [ids: string[]]
+}>()
+const auth = useAuth(), router = useRouter(), toast = useMessage()
+const permissionBlocked = ref(false)
+const fileInput = ref<HTMLInputElement>(), uploading = ref(false), uploadName = ref('')
+const textInput = ref<HTMLTextAreaElement>()
+const draftLimit = computed(() => props.agent ? 6000 : 20000)
+const draftSize = computed(() => textLength(props.draft))
+const nearLimit = computed(() => draftSize.value >= draftLimit.value * 0.9)
+const lengthWarning = ref('')
+let beforeEdit: { text: string; start: number; end: number; direction: HTMLTextAreaElement['selectionDirection'] } | undefined
+
+function rememberEdit(event: Event) {
+  const input = event.currentTarget as HTMLTextAreaElement
+  beforeEdit = { text: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection }
+}
+function exceedsLimit(text: string) {
+  const excess = textLength(text) - draftLimit.value
+  if (excess <= 0) return false
+  lengthWarning.value = `最多 ${draftLimit.value.toLocaleString('en-US')} 字，本次超出 ${excess.toLocaleString('en-US')} 字，请精简后重试。`
+  return true
+}
+function checkInsertion(event: Event, inserted: string) {
+  const input = event.currentTarget as HTMLTextAreaElement
+  // DOM 选区使用 UTF-16 下标。先替换选区、统一换行，再按服务端的 Unicode 码点口径计数。
+  const next = input.value.slice(0, input.selectionStart) + inserted.replace(/\r\n?/g, '\n') + input.value.slice(input.selectionEnd)
+  if (exceedsLimit(next)) event.preventDefault()
+  else lengthWarning.value = ''
+}
+function beforeInput(event: InputEvent) {
+  if (event.isComposing || event.inputType.includes('Composition')) return
+  rememberEdit(event)
+  if (!event.cancelable) return
+  if (event.inputType === 'insertText' && event.data !== null) checkInsertion(event, event.data)
+  else if (event.inputType === 'insertLineBreak') checkInsertion(event, '\n')
+}
+function onPaste(event: ClipboardEvent) {
+  rememberEdit(event)
+  if (event.clipboardData && event.cancelable) checkInsertion(event, event.clipboardData.getData('text/plain'))
+}
+// v-model 在输入法确认后交付完整文本。未提供可取消 beforeinput 的编辑也在此整次验收。
+const typedDraft = computed({
+  get: () => props.draft,
+  set(value: string) {
+    const original = beforeEdit
+    beforeEdit = undefined
+    if (exceedsLimit(value)) {
+      const input = textInput.value
+      if (input) {
+        input.value = original?.text ?? props.draft
+        if (original) input.setSelectionRange(original.start, original.end, original.direction)
+      }
+      return
+    }
+    if (value !== props.draft) updateDraft(value)
+    else if (original) lengthWarning.value = ''
+  },
+})
+watch(() => [props.scopeKey, props.draft, draftLimit.value], () => {
+  lengthWarning.value = ''
+  beforeEdit = undefined
+})
+const composerForm = ref<HTMLFormElement>()
+const modelMenuStyle = ref<Record<string, string>>({})
+/** 宽菜单从模型按钮向上展开；两侧空间不足时平移到视口内。 */
+function positionModelMenu() {
+  const rect = composerForm.value?.querySelector('.composer-model-select')?.getBoundingClientRect()
+  if (!rect) return
+  const width = Math.min(360, window.innerWidth - 32)
+  const left = Math.max(16, Math.min(rect.right - width, window.innerWidth - width - 16))
+  // 下拉框可能自动翻转对齐方向，需按实际弹出位置设置偏移。
+  modelMenuStyle.value = {
+    '--composer-menu-start': `${left - rect.left}px`,
+    '--composer-menu-end': `${left - (rect.right - width)}px`,
+    '--composer-menu-center': `${left - (rect.left + (rect.width - width) / 2)}px`,
+  }
+}
+const addMenu = ref<InstanceType<typeof ComposerAddMenu>>(), expertPickerOpen = ref(false)
+const expertActionsOpen = ref(false)
+const expertActionsMenu = ref<HTMLElement>(), expertActionsTrigger = ref<HTMLButtonElement>()
+const expertMenuPoint = ref<{ x: number; y: number; placement: 'top' | 'top-start' }>({ x: 0, y: 0, placement: 'top-start' })
+const knowledgePickerOpen = ref(false)
+// 知识库超过三个时只直接展示前两个，其余折叠。
+const visibleKnowledgeIds = computed(() => (props.knowledgeIds || []).length > 3 ? props.knowledgeIds!.slice(0, 2) : props.knowledgeIds || [])
+const enhancing = ref(false), enhancement = ref<{ original: string; current: string } | null>(null)
+const speech = useSpeechInput({
+  // 为语音输入提供最新草稿文本。
+  draft: () => props.draft, /* 提供当前草稿范围，使识别结果只写回对应会话。 */ scopeKey: () => props.scopeKey,
+  // 提交、上传、保存模型或增强文本期间暂停输入操作。
+  disabled: () => props.busy || uploading.value || props.modelSaving || enhancing.value,
+  // 根据专家会话或普通会话选择草稿字数上限。
+  maxLength: () => draftLimit.value,
+  // 读取当前选区，供语音识别在光标处插入文本。
+  selection: () => textInput.value ? { start: textInput.value.selectionStart, end: textInput.value.selectionEnd } : undefined,
+  // 写回识别结果，在输入框刷新后恢复插入点。
+  update: (value, cursor) => {
+    updateDraft(value)
+    // 等待输入框完成更新后设置光标位置。
+    void nextTick(() => textInput.value?.setSelectionRange(cursor, cursor))
+  },
+})
+const { active: speechActive, state: speechState, interim: speechInterim, error: speechError } = speech
+// 根据识别状态显示启动或停止语音的操作名称。
+const speechLabel = computed(() => speechActive.value ? '停止语音输入' : '语音输入')
+// 忙碌时禁止开始识别，已开始的识别仍可停止。
+const speechDisabled = computed(() => !speechActive.value && (props.busy || uploading.value || props.modelSaving || enhancing.value))
+/** 快捷键只作用于当前输入区，避免在其他页面拦截浏览器快捷键。 */
+function speechKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd') {
+    event.preventDefault()
+    if (!event.repeat && !speechDisabled.value) speech.toggle()
+  } else if (event.key === 'Escape' && speechActive.value) { event.preventDefault(); speech.cancel() }
+}
+let enhancementController: AbortController | undefined, enhancementEpoch = 0
+/** 按当前状态提供取消、恢复和增强动作的可访问名称。 */
+const enhancementLabel = computed(() => enhancing.value ? '取消增强' : enhancement.value ? '恢复原文' : '增强提示词')
+/** 恢复不依赖模型；新的增强必须有有效模型及非空草稿。 */
+const enhancementDisabled = computed(() => props.busy || uploading.value || props.modelSaving || speechActive.value || (!enhancing.value && !enhancement.value
+  && (!props.draft.trim() || !props.modelId || props.unavailableModel || props.optionsLoading)))
+const enhancementTooltipStyle = { background: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border-soft)' }
+/** 中止旧请求并使已返回但尚未应用的结果失效，保留用户正在编辑的草稿。 */
+function cancelEnhancement() {
+  enhancementEpoch++
+  enhancementController?.abort(); enhancementController = undefined; enhancing.value = false
+}
+/** 用户继续编辑时取消在途润色；润色后的手动修改仍允许恢复最初原文。 */
+function updateDraft(value: string) {
+  cancelEnhancement()
+  if (!value) enhancement.value = null
+  else if (enhancement.value) enhancement.value.current = value
+  emit('update:draft', value)
+}
+/** 调用所选模型完整润色草稿，或无网络请求地恢复准确的原始输入。 */
+async function enhanceOrRestore() {
+  if (enhancementDisabled.value) return
+  if (enhancing.value) { cancelEnhancement(); return }
+  if (enhancement.value) {
+    const original = enhancement.value.original
+    enhancement.value = null; emit('update:draft', original)
+    await nextTick(); textInput.value?.focus()
+    return
+  }
+  const original = props.draft, scope = props.scopeKey, model = props.modelId!, mode = props.mode || 'ask'
+  const maxLength = draftLimit.value
+  const controller = new AbortController(), epoch = ++enhancementEpoch
+  enhancementController = controller; enhancing.value = true; modelMenuOpen.value = false
+  try {
+    const polished = await enhancePrompt({ model_config_id: model, content: original, max_length: maxLength, chat_mode: mode }, controller.signal)
+    if (epoch !== enhancementEpoch || controller.signal.aborted || scope !== props.scopeKey || model !== props.modelId
+      || original !== props.draft || props.busy) return
+    enhancement.value = { original, current: polished }
+    enhancementController = undefined; enhancing.value = false
+    emit('update:draft', polished)
+    await nextTick(); textInput.value?.focus()
+  } catch (error) {
+    if (epoch === enhancementEpoch && !controller.signal.aborted) toast.error((error as Error).message)
+  } finally {
+    if (epoch === enhancementEpoch) { enhancementController = undefined; enhancing.value = false }
+  }
+}
+watch(/** 监听外部草稿替换，防止新建会话、发送或推荐问题继承旧的恢复备份。 */ () => props.draft,
+  /** 在途请求只适用于其原稿；组件自身的替换通过 current 保留恢复能力。 */ value => {
+    if (enhancing.value) cancelEnhancement()
+    if (enhancement.value && value !== enhancement.value.current) enhancement.value = null
+  })
+watch(/** 会话、模型、模式和外部忙碌状态改变时使在途请求失效。 */ () => [props.scopeKey, props.modelId, props.mode, props.busy],
+  /** 保留本会话已完成的备份，进入其他会话时则彻底清理。 */ (value, old) => {
+    cancelEnhancement()
+    if (value[0] !== old[0]) enhancement.value = null
+  })
+onUnmounted(/** 离开输入区即取消网络请求，避免旧响应修改下一页面。 */ cancelEnhancement)
+let resizeObserver: ResizeObserver | undefined
+/** 按实际内容重算文本框高度，避免固定行数裁剪输入或产生无效空白。 */
+function resizeInput() {
+  const input = textInput.value
+  if (!input) return
+  input.style.height = '0px'
+  input.style.height = `${input.scrollHeight}px`
+}
+watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而非整个表单或路由对象。 */ () => props.draft, /** 草稿变化后等待 DOM 更新，再按内容调整输入框高度。 */ () => { void nextTick(resizeInput) }, { flush: 'post' })
+onMounted(/** 挂载后测量文本框并观察宽度变化，只在布局需要时重新计算高度。 */ () => {
+  resizeInput()
+  let width = 0
+  resizeObserver = new ResizeObserver(/** 尺寸变化时更新实际视口或输入宽度，仅在需要时重排并尊重用户的滚动跟随选择。 */ entries => {
+    const nextWidth = entries[0]?.contentRect.width || 0
+    if (nextWidth !== width) { width = nextWidth; resizeInput(); positionModelMenu() }
+  })
+  if (textInput.value) resizeObserver.observe(textInput.value)
+})
+onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并阻止旧异步响应继续写入页面。 */ () => resizeObserver?.disconnect())
+defineExpose({ focus: /** 向父组件暴露输入框聚焦能力，不暴露内部附件或模型状态的直接修改。 */ () => textInput.value?.focus() })
+const pickerOpen = ref(false), filesLoading = ref(false), filesError = ref('')
+const modelMenuOpen = ref(false)
+/** 将技能选择或移除交给父级持久化，输入区不自行改写会话绑定。 */
+function chooseSkill(value: string | null) { emit('skill-change', value) }
+const fileSearch = ref('')
+const files = ref<Attachment[]>([]), fileTotal = ref(0), filePage = ref(1), picked = ref<Attachment[]>([])
+let filesEpoch = 0
+/** options: 把真实模型列表转换为下拉选项，标记默认项和不可用项。 */
+const options = computed(() => props.models.map(/** 更新同用途默认模型的展示状态，其他用途的默认项保持各自独立。 */ model => ({ value: model.id,
+  label: `${model.name}${!model.is_available ? '（不可用）' : model.is_default ? ' · 默认' : ''}`,
+  disabled: !model.is_available })))
+// 根据已选模型展示其名称及配置摘要。
+const selectedModelTitle = computed(() => {
+  // 按配置标识定位已选模型。
+  const model = props.models.find(item => item.id === props.modelId)
+  return model ? `${model.name} · ${model.model_name} · ${model.provider === 'ollama' ? 'Ollama' : 'API'}${model.is_default ? ' · 默认' : ''}` : '选择对话模型'
+})
+/** renderModelLabel: 渲染模型显示名及 Ollama/API 来源，失效模型仍可明确展示。 */
+const renderModelLabel = (option: { label?: string | number; value?: string | number }) => {
+  const model = props.models.find(/** 按稳定标识匹配或排除当前目标，避免标题重名造成错选。 */ row => row.id === option.value)
+  return h('span', { class: 'composer-model-label', title: model ? `${model.name} · ${model.model_name}` : String(option.label || '') }, [
+    h('span', { class: 'composer-model-name' }, [h('span', String(option.label || '')), h('small', model?.model_name || '')]),
+    h('span', { class: 'composer-model-provider' }, model?.provider === 'ollama' ? 'Ollama' : 'API'),
+    model?.id === props.modelId ? h(Check, { size: 15, class: 'composer-model-check', 'aria-hidden': true }) : null])
+}
+const limit = 10
+/** 根据当前模式、模型和权限区分规划读取与保存附件。 */
+const planFiles = computed(() => !props.agent && props.mode === 'plan' && auth.can('files:read') && auth.can('agents:use') && !!props.modelId && props.attachments.length > 0)
+// 缺少模型或规划不接收当前附件时切换到仅保存模式。
+const canReadAskFiles = computed(() => props.askFilesEnabled && !props.agent && props.mode === 'ask' && !!props.modelId && auth.can('files:read') && props.attachments.length > 0)
+const chooseAttachmentUse = computed(() => canReadAskFiles.value && !props.turnLabel)
+const askFiles = computed(() => canReadAskFiles.value && (!chooseAttachmentUse.value || (props.readAttachments ?? auth.user?.chat_read_attachments ?? false)))
+const saveOnly = computed(() => !props.modelId || (props.attachments.length > 0 && !planFiles.value && !askFiles.value))
+/** submitLabel: 按专家、附件保存、规划和 Skill 状态选择真实的提交动作名称。 */
+const submitLabel = computed(() => props.turnLabel ? '运行' + props.turnLabel : props.agent ? (props.attachments.length && props.attachmentSubmitLabel || '运行专家') : askFiles.value ? '基于文件提问' : planFiles.value ? '用所选文件规划' : saveOnly.value ? (props.attachments.length ? '保存附件' : '保存想法') : props.mode === 'plan' ? '规划并执行' : props.selectedSkill ? '运行技能' : '发送消息')
+/** 仅移除当前待保存附件引用，不删除文件空间中的原文件。 */
+function remove(id: string) { emit('update:attachments', props.attachments.filter(/** 按稳定标识匹配或排除当前目标，避免标题重名造成错选。 */ file => file.id !== id)) }
+/** 校验数量和大小后逐个上传，跨会话响应只保留文件空间记录，不写入新会话草稿。 */
+async function upload(event: Event) {
+  const input = event.target as HTMLInputElement, incoming = Array.from(input.files || [])
+  input.value = ''
+  if (!incoming.length || props.busy || uploading.value) return
+  if (props.attachments.length + incoming.length > limit) { toast.warning('每条消息最多添加 10 个附件'); return }
+  if (incoming.some(/** 检查是否存在超过单文件 20 MiB 上限的上传，整批提交前先拒绝。 */ file => file.size > 20 * 1024 * 1024)) { toast.warning('单个附件不能超过 20 MiB'); return }
+  const scope = props.scopeKey
+  uploading.value = true; emit('upload-state', true)
+  try {
+    for (const file of incoming) {
+      if (scope !== props.scopeKey) break
+      uploadName.value = file.name
+      const body = new FormData(); body.append('file', file)
+      const saved = await api<Attachment>('/files/chat-attachments', { method: 'POST', body })
+      if (scope === props.scopeKey) emit('update:attachments', [...props.attachments, saved])
+      else toast.info('上传已完成，当前草稿已切换')
+    }
+  } catch (e) { toast.error((e as Error).message) }
+  finally { uploading.value = false; uploadName.value = ''; emit('upload-state', false) }
+}
+/** 分页加载有权访问的文件，使用请求代次拒绝已关闭或已切换页面的旧结果。 */
+async function loadFiles() {
+  const epoch = ++filesEpoch
+  filesLoading.value = true; filesError.value = ''
+  try {
+    const data = await api<Page<Attachment>>(`/files?page=${filePage.value}&q=${encodeURIComponent(fileSearch.value.trim())}`)
+    if (epoch !== filesEpoch) return
+    files.value = data.items; fileTotal.value = data.total
+  } catch (e) { if (epoch === filesEpoch) filesError.value = (e as Error).message }
+  finally { if (epoch === filesEpoch) filesLoading.value = false }
+}
+/** 初始化待选附件并打开文件空间面板，已有附件选择继续保留。 */
+async function openFiles() {
+  if (!auth.can('files:read') || props.busy || uploading.value) return
+  picked.value = [...props.attachments]; fileSearch.value = ''; filePage.value = 1; pickerOpen.value = true
+  await loadFiles()
+}
+/** 切换单个文件的待选状态，限制最多十个附件且不重复添加。 */
+function toggle(file: Attachment, checked: boolean) {
+  if (!checked) picked.value = picked.value.filter(/** 按稳定标识匹配或排除当前目标，避免标题重名造成错选。 */ row => row.id !== file.id)
+  else if (picked.value.length < limit) picked.value = [...picked.value, file]
+  else toast.warning('每条消息最多添加 10 个附件')
+}
+/** 把面板勾选结果交给当前输入区，然后关闭选择器，不提前保存消息。 */
+function searchFiles() { filePage.value = 1; void loadFiles() }
+// 保留文件选择器当前已选附件，关闭弹窗后打开本地上传入口。
+function uploadFromPicker() { emit('update:attachments', [...picked.value]); pickerOpen.value = false; fileInput.value?.click() }
+// 将本次选择的文件一次性传给输入区，关闭文件选择器。
+function confirmFiles() { emit('update:attachments', [...picked.value]); pickerOpen.value = false }
+/** 同步模型下拉显示状态，忙碌期间不弹出选择菜单。 */
+function showModels(value: boolean) { modelMenuOpen.value = value; if (value) { positionModelMenu(); emit('refresh-models') } }
+/** 统一 Enter 和按钮提交的忙碌、空输入及上传检查，再把保存或生成交给父级。 */
+function submit() {
+  if (!props.busy && !permissionBlocked.value && !uploading.value && !enhancing.value && !speechActive.value && (props.draft.trim() || props.attachments.length)) {
+    if (askFiles.value && !props.draft.trim()) return
+    enhancement.value = null
+    if (chooseAttachmentUse.value && !askFiles.value) emit('save-only')
+    else emit('save')
+  }
+}
+/** 处理发送快捷键，输入法组合状态不提交，Shift+Enter 保留换行。 */
+function keydown(event: KeyboardEvent) {
+  if (props.turnPicker && !props.draft && !event.isComposing && !props.busy && !props.modelSaving && (event.key === '@' || event.key === '/')) {
+    event.preventDefault(); emit('turn-picker', event.key === '@' ? 'expert' : undefined); return
+  }
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit() }
+}
+/** 在当前会话上浏览完整专家目录，草稿和模型继续由原输入区保留。 */
+function browseExperts() {
+  if (props.busy || props.modelSaving || uploading.value || enhancing.value || props.agentChangeDisabledReason || !auth.can('agents:use') || !auth.can('chat:use')) return
+  expertPickerOpen.value = true
+}
+/** 专家选择和写作设置分开；移除只撤下当前选择，不删除专家定义或原会话。 */
+function expertAction(action: 'change' | 'settings' | 'remove') {
+  if (props.busy || props.modelSaving || uploading.value || enhancing.value) return
+  if (action !== 'settings' && props.agentChangeDisabledReason) { toast.info(props.agentChangeDisabledReason); return }
+  expertActionsOpen.value = false
+  if (action === 'change') browseExperts()
+  else if (action === 'settings') emit('agent-settings')
+  else emit('agent-remove')
+}
+// 处理专家操作菜单的键盘退出及焦点恢复，使键盘导航可继续。
+function expertMenuKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault(); event.stopPropagation(); expertActionsOpen.value = false; expertActionsTrigger.value?.focus()
+    return
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const buttons = [...expertActionsMenu.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || []]
+  const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+    : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+  buttons[next]?.focus()
+}
+/** 窄屏按视口居中定位，避免标签靠左时宽菜单伸出右侧；纵向仍锚定标签。 */
+function positionExpertMenu() {
+  const rect = expertActionsTrigger.value?.getBoundingClientRect()
+  if (!expertActionsOpen.value || !rect) return
+  expertMenuPoint.value = window.innerWidth <= 640
+    ? { x: window.innerWidth / 2, y: rect.top, placement: 'top' }
+    : { x: rect.left, y: rect.top, placement: 'top-start' }
+}
+// 菜单打开后重新定位并将焦点移至首个可用操作。
+watch(expertActionsOpen, open => {
+  positionExpertMenu()
+  if (open) /* 让键盘用户直接操作首个可用菜单项。 */ void nextTick(() => expertActionsMenu.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus())
+})
+// 挂载时监听视口变化以更新专家菜单位置。
+onMounted(() => window.addEventListener('resize', positionExpertMenu))
+// 卸载时移除专家菜单的窗口监听。
+onUnmounted(() => window.removeEventListener('resize', positionExpertMenu))
+// 挂载时监听视口变化以更新模型菜单位置。
+onMounted(() => window.addEventListener('resize', positionModelMenu))
+// 卸载时移除模型菜单的窗口监听。
+onUnmounted(() => window.removeEventListener('resize', positionModelMenu))
+// 上下文或可操作状态变化时收起专家操作菜单。
+watch([() => props.scopeKey, () => props.busy, () => props.modelSaving, uploading, enhancing], () => {
+  expertActionsOpen.value = false
+})
+// 打开知识库选择面板并获取当前会话可用的知识范围。
+function openKnowledge() {
+  if (!props.applyKnowledge || props.busy || props.modelSaving || uploading.value || enhancing.value || props.agent || props.mode === 'plan'
+    || !auth.can('rag:read') || !auth.can('chat:use')) return
+  knowledgePickerOpen.value = true
+  emit('refresh-models')
+}
+// 把选定的知识库标识传回会话页面，由上层统一保存检索范围。
+async function applyKnowledge(ids: string[]) {
+  if (!props.applyKnowledge) throw new Error('当前会话暂不可设置知识库')
+  await props.applyKnowledge(ids)
+}
+watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而非整个表单或路由对象。 */ () => props.scopeKey, /** 会话变化时关闭文件和模型浮层，并废弃旧文件分页响应。 */ () => { pickerOpen.value = false; modelMenuOpen.value = false; filesEpoch++; filesLoading.value = false })
+</script>
+
+<template>
+  <div class="composer-area conversation-composer">
+    <slot name="turn-selection" />
+    <form ref="composerForm" class="composer chat-composer" @submit.prevent="submit" @keydown="speechKeydown">
+      <slot name="context" />
+      <div v-if="attachments.length || uploading" class="composer-attachments" :aria-label="askFiles ? '待提问附件' : planFiles ? '待规划读取附件' : '待保存附件'">
+        <div v-for="file in attachments" :key="file.id" class="draft-attachment"><span class="attachment-file-icon"><FileText :size="19" /></span><span><strong :title="file.name">{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}<template v-if="!agent"> · {{ askFiles ? '随问题读取' : planFiles ? '待规划读取' : turnLabel ? '随任务提交' : '仅保存' }}</template></small></span><button type="button" class="icon-button" :aria-label="`移除附件 ${file.name}`" title="从本条消息移除附件" :disabled="busy || uploading" @click="remove(file.id)"><X :size="14" /></button></div>
+        <span v-if="uploading" class="upload-progress" role="status"><NSpin :size="14" /> 正在上传 {{ uploadName }}</span>
+      </div>
+      <div v-if="chooseAttachmentUse" class="composer-attachment-guidance">
+        <NCheckbox :checked="!!askFiles" :disabled="busy || uploading || modelSaving || enhancing" @update:checked="value => emit('update:readAttachments', value)">本次读取附件</NCheckbox>
+      </div>
+      <div v-else-if="planFiles" class="composer-attachment-guidance" role="status">
+        <strong>确认计划后将读取所选文件</strong>
+        <button type="button" :disabled="busy || uploading || modelSaving || enhancing" @click="emit('save-only')">仅保存到会话</button>
+      </div>
+      <div v-else-if="attachments.length && !agent && !turnLabel" class="composer-attachment-guidance" role="status">
+        <strong>附件仅保存，不会交给模型分析</strong>
+        <span>{{ askFilesEnabled ? '选择可用模型后可基于文件提问。' : '当前可将原件保存到会话。' }}</span>
+        <div><button v-if="auth.can('rag:read')" type="button" :disabled="busy || uploading" @click="router.push('/knowledge')">加入知识库后提问</button><button v-if="auth.can('agents:use')" type="button" :disabled="busy || uploading" @click="browseExperts">选择专家查看能力</button></div>
+      </div>
+      <label class="sr-only" for="chat-input">输入内容</label>
+      <textarea id="chat-input" ref="textInput" v-model="typedDraft" rows="1"
+        :aria-describedby="nearLimit ? 'chat-input-limit chat-input-count' : 'chat-input-limit'"
+        :disabled="busy && !allowDraftWhileBusy"
+        :placeholder="(busy && allowDraftWhileBusy ? '可先写下下一条要求，当前任务结束后再发送…' : placeholder) || (agent ? `告诉${agent.name}你的要求，或继续提出修改意见…` : askFiles ? '输入想根据附件核实的问题…' : planFiles ? '描述希望依据文件完成的任务…' : attachments.length ? '添加文字说明，与附件一起保存…' : modelId ? '发送消息，或描述你要处理的工作…' : '记录想法，或先选择一个对话模型…')"
+        @beforeinput="beforeInput" @paste="onPaste" @compositionstart="rememberEdit" @keydown="keydown"
+      />
+      <p id="chat-input-limit" role="status" aria-atomic="true" class="composer-limit-warning">{{ lengthWarning }}</p>
+      <p v-if="nearLimit" id="chat-input-count" class="composer-character-count">{{ draftSize.toLocaleString('en-US') }} / {{ draftLimit.toLocaleString('en-US') }} 字</p>
+      <div class="chat-composer-toolbar">
+        <div class="composer-tools">
+          <!-- 能力标签紧跟添加按钮；对话模式与专家仍使用原有选择及执行流程。 -->
+          <ComposerAddMenu ref="addMenu" :turn-picker="turnPicker" @turn-picker="emit('turn-picker')" :ask-files-enabled="askFilesEnabled" :disabled="busy || uploading || enhancing || pickerOpen || expertPickerOpen || expertActionsOpen || knowledgePickerOpen" :scope-key="scopeKey" :agent="agent" :agent-files="agentFiles" :agent-settings-label="agentSettingsLabel" :agent-files-unavailable-reason="agentFilesUnavailableReason" :mode="mode" @pick-knowledge="openKnowledge" :skills="skills || []" :selected-skill="selectedSkill" :options-loading="optionsLoading" :options-error="optionsError" @upload="fileInput?.click()" @pick-files="openFiles" @agent-settings="emit('agent-settings')" @agent-change="emit('agent-change', $event)" @skill-change="chooseSkill" @mode-change="emit('mode-change', $event)" @refresh-options="emit('refresh-models')" @browse-agents="browseExperts" @browse-skills="router.push({path:'/agents',query:{tab:'skills', from:conversationId}})" />
+          <PermissionModeControl :conversation-id="conversationId" :busy="busy || modelSaving || uploading || enhancing" @blocked="permissionBlocked = $event" />
+          <button v-if="!agent" type="button" class="composer-mode-context composer-context-button" :class="{ planning: mode === 'plan' }" :aria-label="`切换对话模式，当前${mode === 'plan' ? '规划' : '仅问答'}`" :title="mode === 'plan' ? '规划：确认清单后执行，过程中可补充或停止' : '仅问答：回答问题、分析材料和讨论思路'" :disabled="busy || modelSaving || uploading || enhancing" @click="addMenu?.openPanel('mode')"><ListChecks v-if="mode === 'plan'" :size="15" /><MessageCircle v-else :size="15" /><span>{{ mode === 'plan' ? '规划' : '仅问答' }}</span><ChevronDown :size="12" /></button>
+          <div v-if="agent" class="composer-agent-context"><div class="composer-agent-badge" role="group" aria-label="当前专家">
+            <button ref="expertActionsTrigger" type="button" class="composer-agent-label" @click="expertActionsOpen = !expertActionsOpen" @keydown.down.prevent="expertActionsOpen = true" @keydown.esc.stop.prevent="expertActionsOpen = false" :disabled="busy || modelSaving || uploading || enhancing" :aria-label="`当前专家：${agent.name}，更换或调整`" aria-haspopup="menu" :aria-expanded="expertActionsOpen" :title="agent.name"><FilePenLine :size="16" /><span>{{ agent.name }}</span><ChevronDown :size="12" /></button>
+            <NPopover v-model:show="expertActionsOpen" trigger="manual" :placement="expertMenuPoint.placement" :x="expertMenuPoint.x" :y="expertMenuPoint.y" raw :show-arrow="false" :disabled="busy || modelSaving || uploading || enhancing" @clickoutside="expertActionsOpen = false">
+              <div ref="expertActionsMenu" class="composer-expert-actions" @keydown="expertMenuKey" role="menu" aria-label="专家操作"><div class="composer-expert-actions-heading"><FilePenLine :size="17" /><strong>{{ agent.name }}</strong></div>
+                <button type="button" role="menuitem" :disabled="!!agentChangeDisabledReason || !auth.can('agents:use')" :title="agentChangeDisabledReason" @click="expertAction('change')"><RefreshCw :size="16" /><span>更换专家<small>带入当前草稿，在新会话继续</small></span></button>
+                <button type="button" role="menuitem" @click="expertAction('settings')"><Settings2 :size="16" /><span>{{ agentSettingsLabel || '写作设置' }}<small>{{ agentSettingsLabel ? '查看专家能力和材料用法' : '调整当前会话的写作信息' }}</small></span></button>
+                <button type="button" role="menuitem" :disabled="!!agentChangeDisabledReason" :title="agentChangeDisabledReason" @click="expertAction('remove')"><X :size="16" /><span>移除专家<small>带入普通问答，原会话保留</small></span></button>
+                <p>{{ agentChangeDisabledReason || '更换或移除后，原会话的资料和稿件仍可查看。' }}</p>
+              </div>
+            </NPopover>
+            <button type="button" class="composer-agent-remove" aria-label="移除当前专家" :title="agentChangeDisabledReason || '移除专家，带入普通问答；原会话保留'" :disabled="busy || modelSaving || uploading || enhancing || !!agentChangeDisabledReason" @click.stop="expertAction('remove')"><X :size="13" /></button>
+          </div></div>
+          <slot name="tools" />
+          <div v-if="!agent && knowledgeIds?.length" class="composer-skill-context"><span v-for="id in visibleKnowledgeIds" :key="id" class="composer-skill-chip"><FolderOpen :size="15" /><strong>{{ knowledge?.find(/* 按已选标识匹配知识库选项。 */ item => item.id === id)?.name || '知识库已不可用' }}</strong><button type="button" :aria-label="`移除知识库 ${knowledge?.find(/* 按已选标识查找知识库显示信息。 */ item => item.id === id)?.name || ''}`" :disabled="busy" @click="emit('knowledge-change', knowledgeIds.filter(/* 从当前选择中移除点击的知识库。 */ value => value !== id))"><X :size="13" /></button></span><button v-if="(knowledgeIds?.length || 0) > 3" type="button" class="composer-knowledge-more" :disabled="busy" aria-label="查看全部已选知识库" @click="openKnowledge">另 {{ knowledgeIds!.length - 2 }} 个</button></div>
+          <div v-if="!agent && selectedSkill" class="composer-skill-context"><span class="composer-skill-chip"><Layers :size="15" /><strong :title="selectedSkill.name">{{ selectedSkill.name }}</strong><small>v{{ selectedSkill.version }}</small><button type="button" aria-label="移除技能" title="移除当前技能" :disabled="busy" @click="chooseSkill(null)"><X :size="13" /></button></span></div>
+        </div>
+        <div class="composer-submit-tools">
+          <NTooltip placement="top" :show-arrow="false" :style="enhancementTooltipStyle">
+            <template #trigger><button type="button" class="composer-enhance" :class="{ restored: enhancement, pending: enhancing }" :aria-label="enhancementLabel" :aria-busy="enhancing" :disabled="enhancementDisabled" @click="enhanceOrRestore"><NSpin v-if="enhancing" :size="16" /><Undo2 v-else-if="enhancement" :size="17" /><Sparkles v-else :size="18" /></button></template>
+            <span role="tooltip">{{ enhancementLabel }}</span>
+          </NTooltip>
+          <NSelect class="composer-model-select" placement="top-end" :title="selectedModelTitle" :show="modelMenuOpen" :value="modelId" :options="options" :render-label="renderModelLabel" :disabled="busy || modelSaving || enhancing" :loading="optionsLoading || modelSaving" :input-props="{ role: 'combobox', 'aria-label': '选择对话模型', 'aria-expanded': modelMenuOpen, 'aria-autocomplete': 'list', 'aria-controls': modelMenuOpen ? 'conversation-model-options' : undefined }" :menu-props="{ id: 'conversation-model-options', role: 'listbox', class: 'composer-model-menu', style: modelMenuStyle }" :consistent-menu-width="false" filterable clearable placeholder="选择模型" @update:value="/** 把下拉选择交给父级保存会话模型，输入组件不自行修改持久状态。 */ value => emit('model-change', value)" @update:show="showModels">
+            <template #empty><div class="composer-no-model">暂无可用对话模型<span>请联系管理员在模型库中添加</span></div></template>
+            <template #action><button type="button" class="refresh-chat-models" @click="emit('refresh-models')"><RefreshCw :size="13" /> 刷新模型列表</button></template>
+          </NSelect>
+          <NTooltip placement="top" :show-arrow="false" :style="enhancementTooltipStyle">
+            <template #trigger><button type="button" class="composer-voice" :class="{ listening: speechActive }" :aria-label="speechLabel" :aria-pressed="speechActive" aria-keyshortcuts="Control+d Meta+d" :disabled="speechDisabled" @click="speech.toggle()"><NSpin v-if="speechState === 'starting' || speechState === 'stopping'" :size="17" /><MicOff v-else-if="speechActive" :size="18" /><Mic v-else :size="18" /></button></template>
+            <span role="tooltip">{{ speechLabel }} · Ctrl / ⌘ + D</span>
+          </NTooltip>
+          <button v-if="generating" type="button" class="composer-submit composer-stop" aria-label="停止生成" title="停止生成" :disabled="stopping" @click="emit('stop')"><NSpin v-if="stopping" :size="15" /><Square v-else :size="14" fill="currentColor" /></button>
+          <button v-else type="submit" class="composer-submit" :class="{ 'composer-run': agent || saveOnly || selectedSkill || mode === 'plan', 'composer-save': !agent && saveOnly }" :aria-label="submitLabel" :title="`${submitLabel} · Enter`" :disabled="busy || permissionBlocked || uploading || modelSaving || enhancing || speechActive || (!draft.trim() && (!attachments.length || askFiles)) || (!turnLabel && !!selectedSkill && !selectedSkill.chat_available)"><NSpin v-if="busy" :size="17" /><ArrowUp v-else :size="21" :stroke-width="2" /><span v-if="turnLabel || agent || saveOnly || selectedSkill || mode === 'plan'">{{ turnLabel ? '运行' : agent ? (attachments.length && attachmentSubmitLabel || '运行') : askFiles ? '基于文件提问' : saveOnly ? (attachments.length ? '保存附件' : '保存想法') : mode === 'plan' ? '规划' : '运行' }}</span></button>
+        </div>
+      </div>
+      <div v-if="speechActive" class="composer-speech-status" role="status" aria-live="polite"><span class="composer-speech-dot" aria-hidden="true" /><span>{{ speechState === 'starting' ? '正在启用麦克风…' : speechState === 'stopping' ? '正在完成识别…' : '正在聆听，点击麦克风结束' }}<small>{{ speechInterim || '中文语音将写入草稿，可编辑后发送。' }}</small></span><button type="button" @click="speech.cancel()" aria-label="结束语音输入"><X :size="16" /></button></div>
+      <p v-if="speechError" class="composer-speech-error" role="alert">{{ speechError }}</p>
+      <p v-if="!agent && selectedSkill && !selectedSkill.chat_available" class="composer-skill-unavailable" role="alert">{{ selectedSkill.chat_unavailable_reason }}</p>
+      <input ref="fileInput" type="file" class="sr-only" multiple aria-label="上传会话附件" accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg" @change="upload" />
+    </form>
+    <p v-if="busy && allowDraftWhileBusy" class="composer-next-draft" role="status">当前任务正在处理；可以准备下一条要求，尚未发送。</p>
+    <p v-if="enhancing" class="composer-enhancement-status" role="status">正在增强提示词，再次点击可取消。</p>
+    <div v-if="optionsError" class="composer-notice" role="alert">{{ optionsError }} <button type="button" @click="emit('refresh-models')">重试</button></div>
+    <p v-else-if="unavailableModel" class="composer-notice" role="status">所选模型已不可用，请重新选择。</p>
+    <p class="composer-hint">{{ hint || (agent ? '流程和文稿保存在本会话，完成后可下载 DOCX / PDF。' : askFiles ? '回答可核对原文件和所读位置。' : planFiles ? '文件随本次计划提交，读取结果将在任务卡中显示。' : attachments.length ? '可将附件和文字说明保存到会话。' : modelId ? 'AI 回答请结合资料核验。' : '选择模型开始问答，或直接保存想法。') }}<span>Enter {{ turnLabel || agent ? '运行' : saveOnly ? '保存' : '发送' }} · Shift + Enter 换行</span></p>
+    <ExpertPickerModal v-model:show="expertPickerOpen" :scope-key="scopeKey" :current-key="agent?.key" :selection-note="agent ? '更换后在新会话继续，带入草稿、模型和未发送附件；原会话保留。' : undefined" :disabled="busy || modelSaving || uploading || enhancing || !!agentChangeDisabledReason" @select="emit('agent-change', $event)" @closed="addMenu?.focus()" />
+    <KnowledgePickerModal v-model:show="knowledgePickerOpen" :scope-key="scopeKey" :disabled="busy || modelSaving || uploading || enhancing || !!agent || mode === 'plan'" :items="knowledge || []" :committed-ids="knowledgeIds || []" :loading="optionsLoading" :options-error="optionsError" :apply-selection="applyKnowledge" @refresh="emit('refresh-models')" @manage="router.push('/knowledge')" @closed="addMenu?.focus()" />
+    <NModal v-model:show="pickerOpen" preset="card" title="从文件空间选择" class="form-modal composer-files-modal" :style="{ width: '620px' }">
+      <p class="attachment-picker-intro">每条消息最多 10 个附件，单个文件最大 20 MiB。移除附件不会删除文件。</p>
+      <form class="attachment-picker-search" @submit.prevent="searchFiles"><NInput v-model:value="fileSearch" clearable placeholder="按文件名搜索全部文件" :input-props="{ 'aria-label': '搜索会话附件' }" @clear="fileSearch = ''; searchFiles()" /><NButton attr-type="submit" :loading="filesLoading">搜索</NButton><NButton v-if="auth.can('files:write')" :disabled="busy || uploading" @click="uploadFromPicker">上传新文件</NButton></form>
+      <p v-if="filesError" class="inline-error">{{ filesError }} <NButton text @click="loadFiles">重试</NButton></p>
+      <NSpin :show="filesLoading"><div class="attachment-picker-list">
+        <label v-for="file in files" :key="file.id" class="attachment-picker-row" :class="{ unavailable: file.status !== 'ready' }"><NCheckbox :checked="picked.some(/** 按文件 ID 判断该项是否已勾选，保持复选框与待选列表一致。 */ row => row.id === file.id)" :disabled="file.status !== 'ready' || (!picked.some(/** 判断待选列表是否已有该文件，达到上限后仍允许取消已有选择。 */ row => row.id === file.id) && picked.length >= limit)" :aria-label="`选择附件 ${file.name}`" @update:checked="/** 把该文件的复选变化交给有数量限制的选择逻辑。 */ value => toggle(file, value)" /><FileText :size="21" /><span><strong>{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}<template v-if="file.status !== 'ready'"> · 当前不可添加</template></small></span><Check v-if="picked.some(/** 按文件 ID 判断是否显示已选择标记。 */ row => row.id === file.id)" class="attachment-picked" :size="16" /></label>
+        <div v-if="!files.length && !filesLoading && !filesError" class="attachment-picker-empty"><FolderOpen :size="32" /><strong>{{ fileSearch ? '没有找到匹配文件' : '文件空间暂无资料' }}</strong><p v-if="auth.can('files:write')">可以调整搜索条件，或点击“上传新文件”添加资料。</p><p v-else>当前没有你可以访问的文件。</p></div>
+      </div></NSpin>
+      <div class="attachment-picker-footer"><span>已选择 {{ picked.length }} / {{ limit }}</span><NPagination v-if="fileTotal > 20" v-model:page="filePage" :item-count="fileTotal" :page-size="20" simple @update:page="loadFiles" /></div>
+      <div class="modal-actions"><NButton @click="pickerOpen = false">取消</NButton><NButton type="primary" :disabled="filesLoading" @click="confirmFiles">确认选择</NButton></div>
+    </NModal>
+  </div>
+</template>
+
+<style scoped>
+.composer-limit-warning,.composer-character-count{margin:4px 4px 8px;font-size:12px;line-height:1.5}
+.composer-limit-warning{color:var(--text-primary)}
+.composer-limit-warning:empty{margin:0}
+.composer-character-count{color:var(--text-secondary);text-align:right}
+.composer-attachment-guidance{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin:4px 4px 8px;padding:0;color:var(--text-secondary);font-size:12px;line-height:1.7}
+.composer-attachment-guidance strong{color:var(--text-secondary);font-weight:500}.composer-attachment-guidance>div{display:flex;gap:16px;flex-wrap:wrap}.composer-attachment-guidance button{padding:4px 0;border:0;background:transparent;color:var(--accent);font:inherit;text-decoration:underline;text-underline-offset:3px}
+.composer-submit.composer-save{width:auto!important;min-width:100px!important;padding:0 12px!important;gap:5px;border-radius:20px}
+.composer-submit>span{white-space:nowrap}.composer-submit.composer-save>span{display:inline!important}
+.composer-next-draft{margin:8px 4px 0;color:var(--text-muted);font-size:12px;line-height:1.7}
+.attachment-picker-search{display:flex;align-items:center;gap:8px;margin-bottom:16px}.attachment-picker-search .n-input{flex:1;min-width:0}
+@media(max-width:640px){.attachment-picker-search{flex-wrap:wrap}.attachment-picker-search .n-input{flex-basis:100%}.composer-attachment-guidance button{min-height:44px}.composer-attachment-guidance>div{gap:0 16px}}
+</style>

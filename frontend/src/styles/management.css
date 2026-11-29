@@ -1,0 +1,27 @@
+/* 分类导航沿用模型库的布局和主题语义色。 */
+.management-page { min-width: 0; min-height: var(--page-height); background: var(--surface); padding: 32px var(--page-gutter) 40px; }
+.management-heading { margin-bottom: 26px; }
+.management-heading h1 { margin: 0 0 9px; color: var(--text-primary); font-size: 26px; font-weight: 600; }
+.management-heading p { margin: 0; color: var(--text-muted); font-size: 13px; }
+.management-categories { display: flex; gap: 30px; align-items: stretch; overflow-x: auto; overscroll-behavior-x: contain; border-bottom: 1px solid var(--border); margin-bottom: 28px; scrollbar-width: thin; scroll-padding-inline: 4px; }
+.management-categories a { flex: 0 0 auto; padding: 13px 1px 15px; border-bottom: 2px solid transparent; color: var(--text-secondary); font-size: 14px; line-height: 1.6; white-space: nowrap; }
+.management-categories a:hover { color: var(--accent); }
+.management-categories a.selected { color: var(--accent); border-bottom-color: var(--border-accent); font-weight: 500; }
+.management-categories a:focus-visible { outline: 2px solid var(--border-accent); outline-offset: -3px; border-radius: 3px; }
+.management-content { min-width: 0; }
+.management-content > .content-page { min-height: 0; padding: 0; background: transparent; }
+.management-content .page-heading { margin-bottom: 23px; }
+.management-content .page-heading h2 { margin: 0 0 7px; color: var(--text-primary); font-size: 19px; font-weight: 600; }
+@media (max-width: 1200px) {
+  .management-page { padding: 30px var(--page-gutter) 40px; }
+  .management-categories { gap: 24px; }
+}
+@media (max-width: 760px) {
+  .management-page { min-height: var(--page-height); padding: 24px var(--page-gutter) 32px; }
+  .management-heading { margin-bottom: 18px; }
+  .management-heading h1 { font-size: 23px; }
+  .management-heading p { font-size: 12px; line-height: 1.8; }
+  .management-categories { gap: 22px; margin-bottom: 23px; }
+  .management-categories a { padding-top: 11px; padding-bottom: 12px; font-size: 13px; }
+  .management-content .page-heading h2 { font-size: 18px; }
+}

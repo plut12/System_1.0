@@ -1,0 +1,39 @@
+/* 工作台框架、功能页面和挂载到外部节点的浮层共用语义色。 */
+:root {
+  /* 与已确认的预览配色保持一致，供原生控件和 Naive UI 浮层共用。 */
+  --font-ui: "Microsoft YaHei", "PingFang SC", sans-serif;
+  color-scheme: light;
+  --canvas: #f5f8fc;
+  --reading: #ffffff;
+  --surface: #ffffff;
+  --surface-raised: #f2f6fc;
+  --surface-hover: #eaf2fc;
+  --surface-sunken: #f6f8fc;
+  --text-primary: #172b43;
+  --text-secondary: #344b64;
+  --text-muted: #526780;
+  --text-subtle: #60738a;
+  --accent: #1761c5;
+  --accent-hover: #2475dc;
+  --accent-pressed: #114eaa;
+  --accent-soft: #eaf3ff;
+  --on-accent: #ffffff;
+  --border: #ccd8e7;
+  --border-soft: #e4ebf3;
+  --border-accent: #a8c3e7;
+  --focus-ring: #2178df;
+  --success: #157457;
+  --success-soft: #edf8f3;
+  --success-border: #b6dbc9;
+  --warning: #8a5b0c;
+  --warning-soft: #fff7e8;
+  --warning-border: #ead29c;
+  --danger: #bb3d42;
+  --danger-soft: #fff2f2;
+  --danger-border: #edc1c5;
+  --violet: #6250a6;
+  --violet-soft: #f1eefb;
+  --blue: var(--accent);
+  --muted: var(--text-muted);
+  --sidebar: var(--surface-sunken);
+}

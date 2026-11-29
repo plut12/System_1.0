@@ -1,0 +1,393 @@
+{
+  "corpus_version": "marine-public-v1.0",
+  "paper_count": 6,
+  "case_count": 18,
+  "split_counts": {
+    "development": 6,
+    "validation": 6,
+    "holdout": 6
+  },
+  "annotation_status": "curated_pending_expert_review",
+  "split_policy": "Whole-paper grouping; no same-paper variant across splits. Public holdout is not guaranteed uncontaminated.",
+  "sources": {
+    "sea-level": {
+      "snapshot": "sea-level.json",
+      "snapshot_sha256": "b0d0de5af28970413e6b372014acc99e922915830b30befac4a97b5b0834b48d",
+      "manuscript_sha256": "c6c4f451d433dbf560ef3ea2ce0b297c531b30aea3850bad0e380d7becb12312",
+      "discussion_url": "https://os.copernicus.org/articles/20/21/2024/os-20-21-2024-discussion.html",
+      "retrieved_at": "2026-11-09T00:55:40.591430+00:00"
+    },
+    "super-resolution": {
+      "snapshot": "super-resolution.json",
+      "snapshot_sha256": "16a09bdb7738aeda2a8176cde52c704a7dfc6150cf593da3a017dd1beb151176",
+      "manuscript_sha256": "506c0d3993bca31e7067256240d1be00c85fc87160e25a73b90bb5994280266d",
+      "discussion_url": "https://os.copernicus.org/articles/20/1035/2024/os-20-1035-2024-discussion.html",
+      "retrieved_at": "2026-11-09T00:57:55.324706+00:00"
+    },
+    "heatwave": {
+      "snapshot": "heatwave.json",
+      "snapshot_sha256": "21ac26f128af0a1b843833c6df92292a3b17866ff2415794435bd65ed30c7907",
+      "manuscript_sha256": "6e38e593e8f1f0249059a11ca5e1ad3b357988f2625592b9d5798e35ebe92802",
+      "discussion_url": "https://os.copernicus.org/articles/20/417/2024/os-20-417-2024-discussion.html",
+      "retrieved_at": "2026-11-09T00:56:24.429466+00:00"
+    },
+    "drifter": {
+      "snapshot": "drifter.json",
+      "snapshot_sha256": "6a7718b442b12389e1d4d81697ce77d43caa9f4347a12ba44d97c54baf2ea455",
+      "manuscript_sha256": "49e648e03ea06fa7912665e8016c79b215bedb3f31c141f69bb7ac2b85f84de6",
+      "discussion_url": "https://os.copernicus.org/articles/20/965/2024/os-20-965-2024-discussion.html",
+      "retrieved_at": "2026-11-09T00:56:30.740029+00:00"
+    },
+    "seastar": {
+      "snapshot": "seastar.json",
+      "snapshot_sha256": "ec71116d54534a7ae522f446d70fa0e895b88ccd8e7afd09ea09f246e22ba4f3",
+      "manuscript_sha256": "d6e035acbe79e3b2b0f91222757db02fb5864e848140b552b75ec9fe01f29d1f",
+      "discussion_url": "https://os.copernicus.org/articles/20/1109/2024/os-20-1109-2024-discussion.html",
+      "retrieved_at": "2026-11-09T00:58:31.916963+00:00"
+    },
+    "cyclone": {
+      "snapshot": "cyclone.json",
+      "snapshot_sha256": "ab37d51352beb5c92d147ff7022ff7ebe90c6c8101fd39ea975578b07f813de6",
+      "manuscript_sha256": "cf9667a3d2edd1023d9a5375e784e1c49a614e752932cfc8d7aecb8e18e8dc0b",
+      "discussion_url": "https://os.copernicus.org/articles/20/1/2024/os-20-1-2024-discussion.html",
+      "retrieved_at": "2026-11-09T00:58:36.998297+00:00"
+    }
+  },
+  "cases": [
+    {
+      "case_id": "sea-level-extreme-transfer",
+      "source_group": "sea-level",
+      "split": "development",
+      "pages": [
+        4,
+        6,
+        8
+      ],
+      "reviewer": "RC2",
+      "review_doi": "10.5194/egusphere-2023-1159-RC2",
+      "manuscript_quote": "Because of the short length of the testing period, we do not calculate the bias on the annual maxima.",
+      "review_quote": "QRF cannot reproduce out-of-sample values",
+      "review_source": {
+        "url": "https://egusphere.copernicus.org/preprints/2023/egusphere-2023-1159/egusphere-2023-1159-RC2-supplement.pdf",
+        "sha256": "01a5cc0c90114101efdb78bcf0bf37800d35ac6e3200e3aeeb0d9d9a877a7b57",
+        "locator": "RC2 supplement PDF p.1; 10.5194/egusphere-2023-1159-RC2"
+      }
+    },
+    {
+      "case_id": "sea-level-uncertainty",
+      "source_group": "sea-level",
+      "split": "development",
+      "pages": [
+        5,
+        6,
+        9
+      ],
+      "reviewer": "RC2",
+      "review_doi": "10.5194/egusphere-2023-1159-RC2",
+      "manuscript_quote": "We assume that a Gaussian distribution describes the probability for each predicted annual maximum.",
+      "review_quote": "the data you add is given the same value as the real observations.",
+      "review_source": {
+        "url": "https://egusphere.copernicus.org/preprints/2023/egusphere-2023-1159/egusphere-2023-1159-RC2-supplement.pdf",
+        "sha256": "01a5cc0c90114101efdb78bcf0bf37800d35ac6e3200e3aeeb0d9d9a877a7b57",
+        "locator": "RC2 supplement PDF p.2; 10.5194/egusphere-2023-1159-RC2"
+      }
+    },
+    {
+      "case_id": "sea-level-metrics-geography",
+      "source_group": "sea-level",
+      "split": "development",
+      "pages": [
+        3,
+        6,
+        7
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-1159-RC1",
+      "manuscript_quote": "Overall, RMSE values are between 10 and 40 cm",
+      "review_quote": "I suggest to use either a normalized RMSE or giving the range of the water level within Table 2.",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2023-1159-RC1",
+        "sha256": "ec9468d4cba8bb8afb338b5d44031aaf7381198a3c6d4388f2ba1ba66c91e146",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2023-1159-RC1"
+      }
+    },
+    {
+      "case_id": "super-resolution-independent-data",
+      "source_group": "super-resolution",
+      "split": "development",
+      "pages": [
+        4,
+        8
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2024-455-RC1",
+      "manuscript_quote": "The test dataset is finally selected separating the 15% of the tiles",
+      "review_quote": "Incorporate additional independent datasets for validating the improved SST fields",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2024-455-RC1",
+        "sha256": "6ff3de8b930eb208faef8796e62ce51af37a3f439598178f05d0f7975e455c89",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2024-455-RC1"
+      }
+    },
+    {
+      "case_id": "super-resolution-baseline",
+      "source_group": "super-resolution",
+      "split": "development",
+      "pages": [
+        8,
+        12
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2024-455-RC1",
+      "manuscript_quote": "against the 0.33◦C obtained from the OI approximation",
+      "review_quote": "Compare the performance of the proposed deep learning model against existing other deep learning super-resolution models",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2024-455-RC1",
+        "sha256": "6ff3de8b930eb208faef8796e62ce51af37a3f439598178f05d0f7975e455c89",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2024-455-RC1"
+      }
+    },
+    {
+      "case_id": "super-resolution-sensitivity",
+      "source_group": "super-resolution",
+      "split": "development",
+      "pages": [
+        4,
+        6
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2024-455-RC1",
+      "manuscript_quote": "increasing dilation factor (1, 3 and 5, respectively)",
+      "review_quote": "Conduct a sensitivity analysis to understand the impact of different parameters",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2024-455-RC1",
+        "sha256": "6ff3de8b930eb208faef8796e62ce51af37a3f439598178f05d0f7975e455c89",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2024-455-RC1"
+      }
+    },
+    {
+      "case_id": "heatwave-preprocessing",
+      "source_group": "heatwave",
+      "split": "validation",
+      "pages": [
+        3,
+        4
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-1847-RC1",
+      "manuscript_quote": "SST and AtmV are averaged over the Mediterranean regions",
+      "review_quote": "L4 ESA CCI SST product is primarly designed for climate studies and is a gap-free product",
+      "review_source": {
+        "url": "https://egusphere.copernicus.org/preprints/2023/egusphere-2023-1847/egusphere-2023-1847-RC1-supplement.pdf",
+        "sha256": "795390710a45982023f368cc910e1980d6ee7e504666bae563fbc41bf19f5df9",
+        "locator": "RC1 supplement PDF p.3; 10.5194/egusphere-2023-1847-RC1"
+      }
+    },
+    {
+      "case_id": "heatwave-event-definition",
+      "source_group": "heatwave",
+      "split": "validation",
+      "pages": [
+        6,
+        7
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-1847-RC1",
+      "manuscript_quote": "The climatology and the threshold are calculated over the reference testing period (i.e. 1981-2016)",
+      "review_quote": "I could not find any explanation of how you calculate the daily climatology and the seasonal threshold.",
+      "review_source": {
+        "url": "https://egusphere.copernicus.org/preprints/2023/egusphere-2023-1847/egusphere-2023-1847-RC1-supplement.pdf",
+        "sha256": "795390710a45982023f368cc910e1980d6ee7e504666bae563fbc41bf19f5df9",
+        "locator": "RC1 supplement PDF p.4; 10.5194/egusphere-2023-1847-RC1"
+      }
+    },
+    {
+      "case_id": "heatwave-claims",
+      "source_group": "heatwave",
+      "split": "validation",
+      "pages": [
+        1,
+        6,
+        8
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-1847-RC1",
+      "manuscript_quote": "the ML techniques outperform the dynamical Copernicus Mediterranean Forecasting System",
+      "review_quote": "you could not conclusively state that ML techniques 'outperform' MedFS",
+      "review_source": {
+        "url": "https://egusphere.copernicus.org/preprints/2023/egusphere-2023-1847/egusphere-2023-1847-RC1-supplement.pdf",
+        "sha256": "795390710a45982023f368cc910e1980d6ee7e504666bae563fbc41bf19f5df9",
+        "locator": "RC1 supplement PDF p.2; 10.5194/egusphere-2023-1847-RC1"
+      }
+    },
+    {
+      "case_id": "drifter-boundaries",
+      "source_group": "drifter",
+      "split": "validation",
+      "pages": [
+        5,
+        6
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2024-176-RC1",
+      "manuscript_quote": "Tidal boundary conditions",
+      "review_quote": "What are the other boundary conditions for simulation?",
+      "review_source": {
+        "url": "https://egusphere.copernicus.org/preprints/2024/egusphere-2024-176/egusphere-2024-176-RC1-supplement.pdf",
+        "sha256": "3cc920cb6ab86d0b67974febf8e8bedf36f5396d60c51426b4cae7277c0050a3",
+        "locator": "RC1 supplement PDF p.1; 10.5194/egusphere-2024-176-RC1"
+      }
+    },
+    {
+      "case_id": "drifter-stability",
+      "source_group": "drifter",
+      "split": "validation",
+      "pages": [
+        5,
+        6
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2024-176-RC1",
+      "manuscript_quote": "The present study is based on two one-year long model runs",
+      "review_quote": "Can authors provide more detailed modeling settings to make model stable in such long simulation.",
+      "review_source": {
+        "url": "https://egusphere.copernicus.org/preprints/2024/egusphere-2024-176/egusphere-2024-176-RC1-supplement.pdf",
+        "sha256": "3cc920cb6ab86d0b67974febf8e8bedf36f5396d60c51426b4cae7277c0050a3",
+        "locator": "RC1 supplement PDF p.1; 10.5194/egusphere-2024-176-RC1"
+      }
+    },
+    {
+      "case_id": "drifter-representativeness",
+      "source_group": "drifter",
+      "split": "validation",
+      "pages": [
+        11,
+        12,
+        13
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2024-176-RC1",
+      "manuscript_quote": "at S2-4 drifter locations.",
+      "review_quote": "May authors present the absolute errors using “Box-Whisker” plot over all drifters of S2?",
+      "review_source": {
+        "url": "https://egusphere.copernicus.org/preprints/2024/egusphere-2024-176/egusphere-2024-176-RC1-supplement.pdf",
+        "sha256": "3cc920cb6ab86d0b67974febf8e8bedf36f5396d60c51426b4cae7277c0050a3",
+        "locator": "RC1 supplement PDF p.1; 10.5194/egusphere-2024-176-RC1"
+      }
+    },
+    {
+      "case_id": "seastar-current-definition",
+      "source_group": "seastar",
+      "split": "holdout",
+      "pages": [
+        3,
+        4,
+        7
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-2995-RC1",
+      "manuscript_quote": "MARS2D depth-average currents were provided at 15-minute intervals",
+      "review_quote": "does it include a motion component due to waves",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2023-2995-RC1",
+        "sha256": "535d8cef6bc25b107607df5b14a5199f1dbade5e4f977af6af2528b4c3bc5a4c",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2023-2995-RC1"
+      }
+    },
+    {
+      "case_id": "seastar-relative-wind",
+      "source_group": "seastar",
+      "split": "holdout",
+      "pages": [
+        4,
+        5
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-2995-RC1",
+      "manuscript_quote": "which is based on the simultaneous wind-current retrieval method",
+      "review_quote": "the GMF for sigma0 and for the Doppler anomaly is defined as a function of the wind relative to the current",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2023-2995-RC1",
+        "sha256": "535d8cef6bc25b107607df5b14a5199f1dbade5e4f977af6af2528b4c3bc5a4c",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2023-2995-RC1"
+      }
+    },
+    {
+      "case_id": "seastar-incidence",
+      "source_group": "seastar",
+      "split": "holdout",
+      "pages": [
+        4,
+        6,
+        11
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-2995-RC1",
+      "manuscript_quote": "incidence angles 145 varying between 22–69°",
+      "review_quote": "how is the GMF for the Doppler anomaly extended to the largest incidence angles",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2023-2995-RC1",
+        "sha256": "535d8cef6bc25b107607df5b14a5199f1dbade5e4f977af6af2528b4c3bc5a4c",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2023-2995-RC1"
+      }
+    },
+    {
+      "case_id": "cyclone-wave-height",
+      "source_group": "cyclone",
+      "split": "holdout",
+      "pages": [
+        18,
+        19,
+        24
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-1212-RC1",
+      "manuscript_quote": "This difference is only linked to the position where the two instruments are",
+      "review_quote": "is not clearly discussed in the rest of the manuscript.",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2023-1212-RC1",
+        "sha256": "de899f60ad7005cb8bfc7ed8aba6907ae13597977bf9766ef092f4bafe0b685f",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2023-1212-RC1"
+      }
+    },
+    {
+      "case_id": "cyclone-band-choice",
+      "source_group": "cyclone",
+      "split": "holdout",
+      "pages": [
+        13,
+        19,
+        20
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-1212-RC1",
+      "manuscript_quote": "we chose to focus on the SM band",
+      "review_quote": "notwithstanding also the PM band gives reliable localization.",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2023-1212-RC1",
+        "sha256": "de899f60ad7005cb8bfc7ed8aba6907ae13597977bf9766ef092f4bafe0b685f",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2023-1212-RC1"
+      }
+    },
+    {
+      "case_id": "cyclone-comparison",
+      "source_group": "cyclone",
+      "split": "holdout",
+      "pages": [
+        5,
+        17,
+        18
+      ],
+      "reviewer": "RC1",
+      "review_doi": "10.5194/egusphere-2023-1212-RC1",
+      "manuscript_quote": "although with two orders of magnitude smaller",
+      "review_quote": "lacks of clarity in the comparison between Apollo and Helios.",
+      "review_source": {
+        "url": "https://doi.org/10.5194/egusphere-2023-1212-RC1",
+        "sha256": "de899f60ad7005cb8bfc7ed8aba6907ae13597977bf9766ef092f4bafe0b685f",
+        "locator": "RC1; normalized comment text SHA-256; 10.5194/egusphere-2023-1212-RC1"
+      }
+    }
+  ],
+  "dataset_sha256": "2787f7b71ff0ed3a335d4e52cd9d68a6404822d1c9ddf877abed0dbf08de60ce"
+}

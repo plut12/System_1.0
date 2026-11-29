@@ -1,0 +1,33 @@
+.academic-form-pair { display: grid; grid-template-columns: 1fr 130px; gap: 16px; }
+.academic-hint { color:#7990a3; font-size:12px; line-height:1.8; }
+.academic-tabs { display:flex; gap:6px; margin:15px 0; overflow-x:auto; }
+.academic-tabs button { padding:8px 12px; border:0; border-radius:6px; background:transparent; color:#69879a; cursor:pointer; white-space:nowrap; }
+.academic-tabs button.active { background:#edf5fb; color:#297dab; }
+.academic-source-form { display:flex; flex-direction:column; gap:16px; }
+.academic-source-form label { display:flex; flex-direction:column; gap:7px; color:#49657d; font-size:13px; }
+.academic-source-form label b { display:inline; color:#a77d6c; }
+.academic-citation { display: inline; border: 0; background: #eef6fb; color: #317ea3; font-family: inherit; font-size: .8em; padding: 1px 4px; margin: 0 2px; border-radius: 3px; cursor: pointer; vertical-align: super; }
+.academic-table-scroll { overflow-x: auto; margin: 20px 0; }
+.academic-table-scroll table { border-collapse: collapse; width: 100%; font-size: 12px; min-width: 260px; }
+.academic-table-scroll td, .academic-table-scroll th { border: 1px solid #dce5eb; padding: 9px 11px; text-align: left; }
+.academic-table-scroll th { background: #f4f8fa; }
+.academic-source-card, .academic-evidence-card { border: 1px solid #e1e9ef; background: #fff; border-radius: 6px; padding: 13px; margin-top: 14px; overflow-wrap: anywhere; }
+.academic-source-card.excluded { opacity: .55; }
+.academic-source-card > div { display: flex; align-items: center; justify-content: space-between; }
+.academic-source-card button { background: transparent; border: 0; padding: 3px; color: #7891a3; font-size: 10px; cursor: pointer; }
+.academic-source-card button:disabled { cursor: default; opacity: .45; }
+.academic-source-card h4, .academic-evidence-card h4 { font-size: 12px; font-weight: 550; line-height: 1.8; margin: 10px 0 7px; }
+.academic-source-card p, .academic-evidence-card p { font-size: 10px; color: #8e9ca8; line-height: 1.9; margin: 6px 0; }
+.academic-source-card small, .academic-evidence-card small { display: block; font-size: 9px; color: #9ba7b0; line-height: 1.8; margin-top: 6px; }
+.academic-evidence-card:target, .academic-evidence-card:focus-within { border-color: #87b2c9; }
+.academic-evidence-card blockquote { border-left: 2px solid #b8d0df; background: #f5f9fb; padding: 10px; margin: 12px 0; font-size: 11px; color: #647f91; line-height: 1.9; }
+.academic-evidence-card code { display: block; font-size: 8px; color: #9eabb5; margin-top: 13px; overflow-wrap: anywhere; }
+.academic-section-editor { display: flex; flex-direction: column; gap: 16px; }
+.academic-editor-label { font-size: 11px; color: #69879a; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.academic-editor-label label { display: flex; align-items: center; gap: 5px; font-size: 10px; }
+.academic-block-editor { position: relative; display: flex; flex-direction: column; gap: 8px; padding-top: 19px; }
+.academic-block-remove { position: absolute; right: 0; top: 0; display: flex; border: 0; padding: 2px; color: #9cabb5; background: transparent; cursor: pointer; }
+.academic-block-remove:disabled { opacity: .3; cursor: default; }
+.academic-insert-evidence { display: flex; gap: 8px; }
+.academic-insert-evidence .n-select { flex: 1; min-width: 0; }
+.academic-editor-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }

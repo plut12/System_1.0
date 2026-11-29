@@ -1,0 +1,245 @@
+{
+  "source_url": "https://huggingface.co/datasets/smallari/openreview-iclr2024-peer-reviews-RAW/resolve/259c437a57a69bd13659daf56c60c678fbfc92cf/data/raw-00000-of-00001.parquet?download=true",
+  "revision": "259c437a57a69bd13659daf56c60c678fbfc92cf",
+  "archive_sha256": "fd85f83cdbb8584d1f150258e0e65c1f20afa47771867e99add9a60fcac9a71c",
+  "method": "Exact substring after whitespace normalization; only original textual review fields; no ratings or decisions.",
+  "limitation": "Two public repackagings agree; neither authenticates the original OpenReview note or reviewed manuscript version.",
+  "license": "Original source terms; second-package reuse license not verified",
+  "matched_case_count": 18,
+  "cases": [
+    {
+      "case_id": "rag-self-rag-adaptive-baseline",
+      "paper_id": "hSyW5go0v8",
+      "quote": "what benefits the offline data augmentation & training approach can bring comparing to these prompting-based frameworks.",
+      "matches": [
+        {
+          "review_index_zero_based": 2,
+          "field": "weaknesses",
+          "text": "- There are some related search that prompts the model to decide when retrieval is needed and how to use retrieval during decoding. E.g., \"Active retrieval augmented generation.\" by Jiang et al [1]. It would be nice to study what benefits the offline data augmentation & training approach can bring comparing to these prompting-based frameworks. \n- Since most experiments uses automated evaluation focusing on accuracy and factuality, it is still unclear to me if such a training approach could hurt some aspects of the model, e.g., instruction following, creativity, or reasoning.  \n- One limitation of the proposed Self-RAG is that the model sees each passage independent from the others. The generator cannot synthesize multiple passages. \n\n[1] Jiang, Zhengbao, et al. \"Active retrieval augmented generation.\" arXiv preprint arXiv:2305.06983 (2023).",
+          "text_sha256": "8a6038aa2a4acb76dbd8d56f36b9d4e0a08b59ca49a475a2b4e6fc35f69c6cc7"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-self-rag-teacher-transfer",
+      "paper_id": "hSyW5go0v8",
+      "quote": "the annotation given by GPT-4 might not be suitable for small LMs.",
+      "matches": [
+        {
+          "review_index_zero_based": 3,
+          "field": "weaknesses",
+          "text": "1.\tThe reflection tokens might be useful to select more promising generations during the decoding time. But it seems that they do not affect (or guide) the generation process from the beginning and might not help if none of the candidates is good. \n2.\tIf GPT-4 somehow can decently provide the labeled data required for each reflection step, it seems intuitive to just instruct GPT-4 to obtain the ideal response that is grounded by the input. Also, GPT-4 might make the decisions on whether to retrieve or not differently from the small LMs as GPT-4 memorizes a lot more world knowledge. Therefore, the annotation given by GPT-4 might not be suitable for small LMs. It would be great to have some discussion or clarification on this.",
+          "text_sha256": "d7bc67b8f02dafd23b290152b92ec48827053f012c03b82452dea0bf3d839669"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-self-rag-multi-evidence",
+      "paper_id": "hSyW5go0v8",
+      "quote": "The generator cannot synthesize multiple passages.",
+      "matches": [
+        {
+          "review_index_zero_based": 2,
+          "field": "weaknesses",
+          "text": "- There are some related search that prompts the model to decide when retrieval is needed and how to use retrieval during decoding. E.g., \"Active retrieval augmented generation.\" by Jiang et al [1]. It would be nice to study what benefits the offline data augmentation & training approach can bring comparing to these prompting-based frameworks. \n- Since most experiments uses automated evaluation focusing on accuracy and factuality, it is still unclear to me if such a training approach could hurt some aspects of the model, e.g., instruction following, creativity, or reasoning.  \n- One limitation of the proposed Self-RAG is that the model sees each passage independent from the others. The generator cannot synthesize multiple passages. \n\n[1] Jiang, Zhengbao, et al. \"Active retrieval augmented generation.\" arXiv preprint arXiv:2305.06983 (2023).",
+          "text_sha256": "8a6038aa2a4acb76dbd8d56f36b9d4e0a08b59ca49a475a2b4e6fc35f69c6cc7"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-recomp-runtime",
+      "paper_id": "mlJLVigNHp",
+      "quote": "the number of tokens does not necessarily reflect the actual efficiency of the system",
+      "matches": [
+        {
+          "review_index_zero_based": 0,
+          "field": "weaknesses",
+          "text": "My major concern is that the paper does not report the inference speedup by their method. Although experimental results show that fewer retrieved tokens are used, the number of tokens does not necessarily reflect the actual efficiency of the system, especially when the context length is not the bottleneck. The tokens of all the retrieved documents are still required to be processed by the compressor (a smaller model though). Therefore, it may be beneficial for authors to report the inference speedup of their method. This could be the core to support their motivations.",
+          "text_sha256": "00341aaec36f1e814282981ad75142bf41f3efa1e737548861377921f2c1875c"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-recomp-amortization",
+      "paper_id": "mlJLVigNHp",
+      "quote": "I'm not sure if the cost saved in the inference stage is worth the cost in the training stage.",
+      "matches": [
+        {
+          "review_index_zero_based": 0,
+          "field": "questions",
+          "text": "- Q1: As stated in \"Weakness\", the inference speedup should be reported.\n- Q2: How about the training cost? The training of the abstractive compressor uses a teacher LM (GPT-3.5), which is expensive. I'm not sure if the cost saved in the inference stage is worth the cost in the training stage.",
+          "text_sha256": "5787277512488f5cb9bef8de9fb46e993ce6c57018cd9a9983bfed1b5e0ef388"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-recomp-quality-cost",
+      "paper_id": "mlJLVigNHp",
+      "quote": "Normal retrieval augmentation without any compression outperformed the compression methods albeit with many more tokens.",
+      "matches": [
+        {
+          "review_index_zero_based": 1,
+          "field": "weaknesses",
+          "text": "Although the method is good, I’m not sure how useful it is in practice. Normal retrieval augmentation without any compression outperformed the compression methods albeit with many more tokens. However, with the growing context lengths of models, it is not clear if the accuracy hit is worth the tokens saved. Secondly, you still have to provide the full tokens to the abstractive model.",
+          "text_sha256": "b1a8fbd43eb92fed6798f8b8718f3727563e03f4125d72dafdc1a24bce113ae8"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-ra-dit-retriever-gain",
+      "paper_id": "22OTbutug9",
+      "quote": "Fine-tuning the retrievers seems to be unnecessary given the very marginal improvement.",
+      "matches": [
+        {
+          "review_index_zero_based": 1,
+          "field": "weaknesses",
+          "text": "- Fine-tuning the retrievers seems to be unnecessary given the very marginal improvement. However, this paper is written in a way that encourages the fine-tuning of retrievers.\n- The retrieval-augmented instruction tuning may encourage hallucination. See detailed comments.",
+          "text_sha256": "16322a7dd2e8188848107961ce5184a8a94d29d33ee70bf3a525a5ee94850d7d"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-ra-dit-unsupported-answer",
+      "paper_id": "22OTbutug9",
+      "quote": "the required knowledge for answering the question is not stored in LLM parameters.",
+      "matches": [
+        {
+          "review_index_zero_based": 1,
+          "field": "questions",
+          "text": "Detailed comments:\n\n1. “To stay within the context window size limit, each retrieved chunk is prepended individually to the prompt”\n- Llama has 2k context. What’s the length of the retrieved chunk? How many chunks (top-?) are used in the experiment? Did you try to pack top-5 all-together into the prompt?\n\n2. “Secondly, even state-of-the-art retrievers can falter and return inaccurate results. By training the LLM to make correct predictions when a wrong retrieved chunk is given, we enable the LLM to ignore misleading retrieval content and lean into its parametric knowledge in such cases”\n- This process may encourage the LLM to hallucinate if i) answer is not in retrieved context, and ii) the required knowledge for answering the question is not stored in LLM parameters. \n\n3. For baseline Llama 65B, did you apply instruction tuning using the same blended dataset? In Table 4, the improvement from IT 65B vs.RA-IT 65B is pretty marginal with the top-1 chunk. \n\n4. Could the authors also provide the results using top-5 in Table 4?\n\n5. In Table 2 main results, why is Llama 65B so bad on NQ? Do you evaluate it in a close-book manner i.e., non-retrieval setting?\n\n6. In Table 5, fine-tuning retriever seems to only provide very marginal improvements.\n\nConcurrent work:\n\nInstructRetro: Instruction Tuning post Retrieval-Augmented Pretraining.\nIt would be recommended to include relevant discussion in related work.",
+          "text_sha256": "5096e1e5e06d2e2441a3c7de8a7169f272244cc3ec56a83b6f53f33a00cf2c5e"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-ra-dit-data-scaling",
+      "paper_id": "22OTbutug9",
+      "quote": "How is the dataset size scaling with this?",
+      "matches": [
+        {
+          "review_index_zero_based": 2,
+          "field": "weaknesses",
+          "text": "1. The author mentioned the early stopping, training the model for ~500 steps would bring the best performance. How is the dataset size scaling with this? Can we change the cap of 7000 data points per domain to smaller or larger? will the performance change?\n2. Is there a criteria of how to choose the domains? And does jointly training on multiple domains help boost the performance? The choice of different domains seems a bit random.\n3. How sensitive is the model to different type of retrievers? Like can contriever/dpr work in this setting?",
+          "text_sha256": "3c7e85e0f290327b9c6aa175df8375893ee27d0d430708cf458c3c6ef7ecef35"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-long-context-corpus-scope",
+      "paper_id": "xw5nxFWMlo",
+      "quote": "explore the \"open\" settings where the gold context is not necessarily given.",
+      "matches": [
+        {
+          "review_index_zero_based": 2,
+          "field": "weaknesses",
+          "text": "- While this paper presents a useful empirical study, it does not introduce any new technique. Combining retrieval augmentation and long-context LLM is a straightforward idea, and the two being complementary to each other, though encouraging, is not very surprising.\n\n- If I understand correctly (I find this part of the writing unclear, see Question 1 below and correct me if my assumption is wrong), the retrieval corpus is the collection of the context documents from each evaluation dataset (or maybe even each example). This may be a key reason why retrieval is more helpful in this work. In reality, for most of the tasks, it is impossible to assume to have perfectly relevant retrieval corpora (i.e. gold contexts from the test set), and the helpfulness of retrieval would dramatically decrease if the retrieval corpus mismatches the evaluation data.\nAs a result, the method considered in this paper is more tailored for one type of task, essentially reading comprehension of long documents, because the assumption that gold contexts, albeit long, are provided at test time. It would be more interesting to also explore the \"open\" settings where the gold context is not necessarily given.",
+          "text_sha256": "deb91e023b03508ca125e4338833713a98fe983daf5a657520af55d40b2370ae"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-long-context-retrieval-measurement",
+      "paper_id": "xw5nxFWMlo",
+      "quote": "better LLM performance necessarily correlates with enhanced retrieval capability.",
+      "matches": [
+        {
+          "review_index_zero_based": 0,
+          "field": "weaknesses",
+          "text": "1. The authors attribute the superior performance of retrieval-augmented long context LLMs (e.g., 16K and 32K) over the 4K context LLM in a top-5 setting to the 'lost-in-the-middle' phenomenon. However, since the 'lost-in-the-middle' conclusions have not been widely recorganized, conducting an ablation study would be instrumental in supporting this hypothesis.\n2. The authors use LLM performance metrics to infer the efficacy of different retrieval modules (Table 4). However, it is questionable whether a retrieval system with better LLM performance necessarily correlates with enhanced retrieval capability. The authors should incorporate some form of automated evaluation or a case study on retrieval performance to substantiate this.",
+          "text_sha256": "45d719e123a1fc37a80ea5a76a59392f6bad8286334d9b84f268586589672fc9"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-long-context-context-method",
+      "paper_id": "xw5nxFWMlo",
+      "quote": "with models that are natively trained with larger context lengths",
+      "matches": [
+        {
+          "review_index_zero_based": 3,
+          "field": "weaknesses",
+          "text": "The paper has limited novelty. The majority of the paper compares to longer context LLM finetuned via positional interpolation, it may be better to have some results with the other context expansion techniques and with models that are natively trained with larger context lengths to possibly remove that source of error.",
+          "text_sha256": "77a893bebd83075aea9cbc4b9f5a9a178d59ebc62f1a4fc8b990e951e5ecc5f2"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-raptor-baseline-calibration",
+      "paper_id": "GN921JHCRw",
+      "quote": "the paper compares models with totally different parameters.",
+      "matches": [
+        {
+          "review_index_zero_based": 1,
+          "field": "weaknesses",
+          "text": "- Considering the information loss by summarization, the benefit of RAPTOR against enumerating possible concatenation of chunks is uncertain.\n- Even if clustering is automatically done, how to segment texts into chunks is still left as a problem.\n- When comparing model performances, the parameter sizes of models should be the same or similar. However, the paper compares models with totally different parameters. This is problematic from the viewpoint of fairness.\n- How many retrieved instances are used for baseline models needs to be described in detail. Thus, judging the fairness of the comparison in the experiment is difficult.",
+          "text_sha256": "ec45de393e487c4f48102b935a94102a1087b5661f79ee30ad51fa9ed5db2fcf"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-raptor-clustering-calibration",
+      "paper_id": "GN921JHCRw",
+      "quote": "what is the difference when not using UMAP? when using more or less neighbors?",
+      "matches": [
+        {
+          "review_index_zero_based": 3,
+          "field": "weaknesses",
+          "text": "It would be good to see the performance using open-domain pre-trained models (e.g. LLAMA or other ones), to ensure a more reproducible research.\n\nThere is no experiment on the impact of the clustering algorithm (what is the difference when not using UMAP? when using more or less neighbors?).",
+          "text_sha256": "bbf6f7e1ef0fe6eed1b340de30103e8901bb2b69f5c885cba8bd22bd434c503f"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-raptor-summary-quality",
+      "paper_id": "GN921JHCRw",
+      "quote": "how the performance degrades with summary quality",
+      "matches": [
+        {
+          "review_index_zero_based": 3,
+          "field": "questions",
+          "text": "- Please give examples of generated summaries.\n\n- It would be great to have some insight on the impact of the clustering algorithm, and how the performance degrades with summary quality",
+          "text_sha256": "f655f65d4f5af2207dfce3ab877d96e57cf5d0ab18f0c1b0bedbb14b14dea9b9"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-paperqa-benchmark-independence",
+      "paper_id": "clU5xWyItb",
+      "quote": "I think you need a development and test set split",
+      "matches": [
+        {
+          "review_index_zero_based": 3,
+          "field": "weaknesses",
+          "text": "- Is it likely you overfit the entire PaperQA system? There are only 50 questions. Was PaperQA developed after the data was collected? Did you make important system choices based on outcomes on the 50 questions? I think you need a development and test set split and I worry that the 50 questions in LitQA are actually the development set. Table 5 suggests that your system's advantage over GPT + search is actually much smaller than suggested by the deltas in Table 2.\n- Multiple-choice is not realistic. Scientists don't already know what they're trying to solve when they are doing research. I think the entire paper should be the \"No MC options\" row from Table 3. I realize that MC means evaluation is easier, but with only 50 questions, manual evaluation of the various systems in Table 2 is feasible. Please consider rerunning the entirety of table 2 with the \"No MC options\". \n- How *did* you evaluate the No MC options? Exact string overlap? Manually? I think it should be the latter.\n- As I'm sure you know, Table 4 is hard to believe. Could it be because the MC options are included? What happens to the hallucination rate when the MC options are removed? I have done a lot of manual evaluation of many LLMs over the past year and have never seen a 0 hallucination rate. This needs to be more thoroughly understood as a part of this paper.",
+          "text_sha256": "3fb08098460de92143296335500003d4b3568d13fd7c6d6535a53a9e6a4aed8a"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-paperqa-citation-calibration",
+      "paper_id": "clU5xWyItb",
+      "quote": "What happens to the hallucination rate when the MC options are removed?",
+      "matches": [
+        {
+          "review_index_zero_based": 3,
+          "field": "weaknesses",
+          "text": "- Is it likely you overfit the entire PaperQA system? There are only 50 questions. Was PaperQA developed after the data was collected? Did you make important system choices based on outcomes on the 50 questions? I think you need a development and test set split and I worry that the 50 questions in LitQA are actually the development set. Table 5 suggests that your system's advantage over GPT + search is actually much smaller than suggested by the deltas in Table 2.\n- Multiple-choice is not realistic. Scientists don't already know what they're trying to solve when they are doing research. I think the entire paper should be the \"No MC options\" row from Table 3. I realize that MC means evaluation is easier, but with only 50 questions, manual evaluation of the various systems in Table 2 is feasible. Please consider rerunning the entirety of table 2 with the \"No MC options\". \n- How *did* you evaluate the No MC options? Exact string overlap? Manually? I think it should be the latter.\n- As I'm sure you know, Table 4 is hard to believe. Could it be because the MC options are included? What happens to the hallucination rate when the MC options are removed? I have done a lot of manual evaluation of many LLMs over the past year and have never seen a 0 hallucination rate. This needs to be more thoroughly understood as a part of this paper.",
+          "text_sha256": "3fb08098460de92143296335500003d4b3568d13fd7c6d6535a53a9e6a4aed8a"
+        }
+      ]
+    },
+    {
+      "case_id": "rag-paperqa-knowledge-conflict",
+      "paper_id": "clU5xWyItb",
+      "quote": "what would happen if there are knowledge conflicts raised with the parametric knowledge and retrieved knowledge?",
+      "matches": [
+        {
+          "review_index_zero_based": 1,
+          "field": "weaknesses",
+          "text": "* This paper appeared to be more product or application specific than focused on the underlying research problems. Unfortunately, no research problem was mentioned in the text.\n* Ask LLM prompt assess the parametric knowledge, which is feed to the evidence contexts. Authors found this knowledge is helpful. But I do not agree with the reasons provided. For example, what would happen if there are knowledge conflicts raised with the parametric knowledge and retrieved knowledge?\n> “Surprisingly enough, not using the LLM’s latent knowledge (no ask LLM) also hurts performance, despite the benchmark being based on information after the cutoff date – we suggest that the useful latent knowledge we find LLMs to possess in Table 5 helps the agent use the best pieces of evidence.” \n* I don’t think the following claim is true. Having a low rate of incorrect answers does not suggest that the model is certain, in fact, one needs to measure the uncertainty in the generated answers to make such a claim.\n“Furthermore, we see the lowest rate of incorrectly answered questions out of all tools, which rivals that of humans. This highlight’s PaperQA’s ability to be certain about its answers.”\n* This is a bad analogy, I don’t think that human judgmental time should need to correlate with the time taken to complete OpenAI API calls.\n> “It took PaperQA on average about 2.4 hours to answer all questions, which is also on par with humans who were given 2.5 hours.”",
+          "text_sha256": "ea6ebd48383f10ee421c3784d4964ad58d638d18c6c8addf2576b0ab344769dc"
+        }
+      ]
+    }
+  ]
+}

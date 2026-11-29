@@ -1,0 +1,26 @@
+/* 统一阅读和触控尺寸，各功能页面自行定义布局。 */
+.nav-item{font-size:14px;min-height:40px}
+.sidebar-caption,.history-date-group h3,.dated-history-item>time,.chat-layout .dated-history-item time,.account-name small{font-size:12px}
+.chat-layout .conversation-composer .composer-hint{font-size:12px;line-height:1.7}
+.chat-suggestions>button>span:first-of-type{font-size:14px}
+.chat-suggestions>button>span:nth-of-type(2){font-size:12px}
+.catalog-card-footer,.catalog-card-tags>span,.capability-card-description,.notice-strip,.panel-toolbar>span{font-size:12px}
+.data-panel{border-color:var(--border-soft)}
+.chat-suggestions>button{border-color:var(--border-soft)}
+.catalog-add-button{width:32px;height:32px}
+.workspace-tag{cursor:default}
+@media(max-width:760px),(pointer:coarse){
+  .topbar>.icon-button,.composer-add,.chat-layout .composer-enhance,.chat-layout .composer-submit,.composer-tools>.composer-context-button{min-width:44px;min-height:44px}
+  .chat-layout .composer-submit.composer-run{width:auto}
+  .chat-layout .composer-tools{gap:6px}
+  .composer-tools .permission-mode-trigger{min-height:44px}
+  .content-page .n-button,.management-page .n-button,.catalog-add-button,.capability-header-actions .n-button,.history-search-tabs button,.history-search-row .n-button{min-height:44px}
+  .catalog-add-button{width:44px;right:9px;top:10px}
+  .capability-grid .capability-card{padding-right:36px}
+  .capability-categories>button,.catalog-view-tabs button,.history-search-trigger{min-height:44px}
+  .chat-layout .chat-suggestions>button{min-height:58px}
+  .chat-layout .chat-suggestions>button>span:first-of-type{font-size:13px}
+  .chat-layout .chat-suggestions>button>span:nth-of-type(2){font-size:12px;line-height:1.6}
+  .chat-layout .conversation-composer .composer-hint{font-size:12px}
+  .conversation-header .icon-button{min-width:40px;min-height:44px}
+}

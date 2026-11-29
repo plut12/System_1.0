@@ -1,0 +1,37 @@
+.definition-tabs { display: flex; gap: 26px; border-bottom: 1px solid var(--border); margin-bottom: 22px; }
+.definition-tabs button { display: flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 12px 3px 15px; color: var(--text-muted); border-bottom: 2px solid transparent; font-size: 14px; }
+.definition-tabs button.active { color: var(--accent); border-bottom-color: var(--border-accent); }
+.definition-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.definition-toolbar > .n-input { max-width: 270px; }
+.definition-toolbar > span { margin-left: auto; color: var(--text-muted); font-size: 12px; }
+.definition-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+.definition-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 940px; }
+.definition-table th { text-align: left; background: var(--surface-sunken); color: var(--text-muted); font-weight: 500; padding: 15px 17px; white-space: nowrap; }
+.definition-table td { padding: 19px 17px; border-top: 1px solid var(--border-soft); color: var(--text-secondary); vertical-align: middle; }
+.definition-table td:first-child { width: 30%; min-width: 210px; max-width: 350px; }
+.definition-table strong { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--text-primary); font-size: 14px; font-weight: 500; }
+.definition-table strong .n-tag { font-size: 10px; }
+.definition-table small { display: block; color: var(--text-muted); margin-top: 6px; font-size: 11px; }
+.definition-table td p { font-size: 12px; line-height: 1.7; margin: 8px 0 0; overflow-wrap: anywhere; }
+.definition-table time { white-space: nowrap; font-size: 11px; color: var(--text-muted); }
+.definition-skill-label { display: block; margin: 4px 0; white-space: nowrap; }
+.definition-table .definition-warning { color: var(--warning); }
+.definition-empty { text-align: center; padding: 60px 20px; color: var(--text-muted); font-size: 13px; }
+.definition-pagination { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; color: var(--text-muted); font-size: 12px; }
+.definition-editor .n-card__content { max-height: 74dvh; overflow-y: auto; }
+.definition-field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 17px; }
+.definition-extra { margin: 10px 0 22px; border-top: 1px solid var(--border); padding-top: 16px; }
+.definition-extra summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; margin-bottom: 18px; }
+.definition-editor-hint { font-size: 12px; color: var(--text-muted); line-height: 1.8; }
+.definition-editor-switches { display: flex; gap: 35px; padding: 10px 0 22px; }
+.definition-editor-switches label { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-secondary); }
+@media(max-width: 780px) {
+  .definition-management .page-heading { gap: 12px; align-items: flex-start; }
+  .definition-management .page-heading h1 { font-size: 22px; }
+  .definition-management .page-heading p { font-size: 12px; }
+  .definition-management .page-heading > .n-button { flex-shrink: 0; }
+  .definition-toolbar { flex-wrap: wrap; }
+  .definition-toolbar > .n-input { max-width: none; width: auto; flex: 1; min-width: 130px; }
+  .definition-toolbar > span { width: 100%; margin-left: 0; font-size: 11px; }
+  .definition-field-pair { grid-template-columns: 1fr; gap: 0; }
+}

@@ -1,0 +1,335 @@
+{
+  "corpus_version": "rag-public-v1.0",
+  "paper_count": 6,
+  "case_count": 18,
+  "split_counts": {
+    "development": 6,
+    "validation": 6,
+    "holdout": 6
+  },
+  "annotation_status": "curated_pending_expert_review",
+  "source_access": "public_mirror_not_live_verified",
+  "split_policy": "Whole-paper grouping; public holdout is NOT guaranteed uncontaminated.",
+  "review_fields_used": [
+    "review_text"
+  ],
+  "cases": [
+    {
+      "case_id": "rag-self-rag-adaptive-baseline",
+      "source_group": "self-rag",
+      "split": "development",
+      "pages": [
+        3,
+        7
+      ],
+      "review_id": "0372df3b4cd019bc",
+      "mirror_line": 19121,
+      "manuscript_quote": "Jiang et al. (2023) propose to adaptively retrieve passages",
+      "review_quote": "what benefits the offline data augmentation & training approach can bring comparing to these prompting-based frameworks."
+    },
+    {
+      "case_id": "rag-self-rag-teacher-transfer",
+      "source_group": "self-rag",
+      "split": "development",
+      "pages": [
+        4,
+        5,
+        17
+      ],
+      "review_id": "ead055276f7303a5",
+      "mirror_line": 19124,
+      "manuscript_quote": "We create supervised data by prompting GPT-4 to generate reflection tokens",
+      "review_quote": "the annotation given by GPT-4 might not be suitable for small LMs."
+    },
+    {
+      "case_id": "rag-self-rag-multi-evidence",
+      "source_group": "self-rag",
+      "split": "development",
+      "pages": [
+        4,
+        6
+      ],
+      "review_id": "0372df3b4cd019bc",
+      "mirror_line": 19121,
+      "manuscript_quote": "the generator M processes each passage in parallel and outputs K different continuation candidates.",
+      "review_quote": "The generator cannot synthesize multiple passages."
+    },
+    {
+      "case_id": "rag-recomp-runtime",
+      "source_group": "recomp",
+      "split": "development",
+      "pages": [
+        1,
+        3,
+        7
+      ],
+      "review_id": "680ea0f0c58eedbc",
+      "mirror_line": 21504,
+      "manuscript_quote": "takes the input sequence x and a concatenation of retrieved document set D",
+      "review_quote": "the number of tokens does not necessarily reflect the actual efficiency of the system"
+    },
+    {
+      "case_id": "rag-recomp-amortization",
+      "source_group": "recomp",
+      "split": "development",
+      "pages": [
+        3,
+        4,
+        7
+      ],
+      "review_id": "680ea0f0c58eedbc",
+      "mirror_line": 21504,
+      "manuscript_quote": "GPT-3.5 7 generates a summary",
+      "review_quote": "I'm not sure if the cost saved in the inference stage is worth the cost in the training stage."
+    },
+    {
+      "case_id": "rag-recomp-quality-cost",
+      "source_group": "recomp",
+      "split": "development",
+      "pages": [
+        6,
+        7,
+        8
+      ],
+      "review_id": "a6a0dc7b69c45c24",
+      "mirror_line": 21505,
+      "manuscript_quote": "On NQ, it achieves a compression ratio of 5% tokens while losing 2 EM points",
+      "review_quote": "Normal retrieval augmentation without any compression outperformed the compression methods albeit with many more tokens."
+    },
+    {
+      "case_id": "rag-ra-dit-retriever-gain",
+      "source_group": "ra-dit",
+      "split": "validation",
+      "pages": [
+        7,
+        8
+      ],
+      "review_id": "5bf5858da9ae6a06",
+      "mirror_line": 814,
+      "manuscript_quote": "outperforming the non-finetuned baseline by 0.6 points on average.",
+      "review_quote": "Fine-tuning the retrievers seems to be unnecessary given the very marginal improvement."
+    },
+    {
+      "case_id": "rag-ra-dit-unsupported-answer",
+      "source_group": "ra-dit",
+      "split": "validation",
+      "pages": [
+        3,
+        4
+      ],
+      "review_id": "5bf5858da9ae6a06",
+      "mirror_line": 814,
+      "manuscript_quote": "ignore misleading retrieval content and lean into its parametric knowledge",
+      "review_quote": "the required knowledge for answering the question is not stored in LLM parameters."
+    },
+    {
+      "case_id": "rag-ra-dit-data-scaling",
+      "source_group": "ra-dit",
+      "split": "validation",
+      "pages": [
+        3,
+        19
+      ],
+      "review_id": "9ca5c1aa0e79a154",
+      "mirror_line": 815,
+      "manuscript_quote": "a cap on the number of examples per dataset at η = 7500.",
+      "review_quote": "How is the dataset size scaling with this?"
+    },
+    {
+      "case_id": "rag-long-context-corpus-scope",
+      "source_group": "long-context",
+      "split": "validation",
+      "pages": [
+        4,
+        5,
+        6
+      ],
+      "review_id": "ef0ec0f76d484a28",
+      "mirror_line": 26739,
+      "manuscript_quote": "we first chunk each context document with 300 words",
+      "review_quote": "explore the \"open\" settings where the gold context is not necessarily given."
+    },
+    {
+      "case_id": "rag-long-context-retrieval-measurement",
+      "source_group": "long-context",
+      "split": "validation",
+      "pages": [
+        5,
+        6,
+        8
+      ],
+      "review_id": "957e81e60fc0d9b7",
+      "mirror_line": 26737,
+      "manuscript_quote": "Comparisons of adding top 5 retrieved chunks from different retrievers",
+      "review_quote": "better LLM performance necessarily correlates with enhanced retrieval capability."
+    },
+    {
+      "case_id": "rag-long-context-context-method",
+      "source_group": "long-context",
+      "split": "validation",
+      "pages": [
+        1,
+        5,
+        7
+      ],
+      "review_id": "05da189e404b6b59",
+      "mirror_line": 26734,
+      "manuscript_quote": "We extend the context window length with position interpolation method",
+      "review_quote": "with models that are natively trained with larger context lengths"
+    },
+    {
+      "case_id": "rag-raptor-baseline-calibration",
+      "source_group": "raptor",
+      "split": "holdout",
+      "pages": [
+        6,
+        8
+      ],
+      "review_id": "341f2b6c827c78e6",
+      "mirror_line": 7064,
+      "manuscript_quote": "Controlled Baseline Comparisons",
+      "review_quote": "the paper compares models with totally different parameters."
+    },
+    {
+      "case_id": "rag-raptor-clustering-calibration",
+      "source_group": "raptor",
+      "split": "holdout",
+      "pages": [
+        4,
+        16,
+        17
+      ],
+      "review_id": "5e194c06dbe3114e",
+      "mirror_line": 7065,
+      "manuscript_quote": "We run an ablation comparing GMM Clustering with summarizing contiguous chunks",
+      "review_quote": "what is the difference when not using UMAP? when using more or less neighbors?"
+    },
+    {
+      "case_id": "rag-raptor-summary-quality",
+      "source_group": "raptor",
+      "split": "holdout",
+      "pages": [
+        4,
+        17,
+        18
+      ],
+      "review_id": "5e194c06dbe3114e",
+      "mirror_line": 7065,
+      "manuscript_quote": "Out of the 150 nodes sampled, 4% (6 nodes) contained some form of hallucination.",
+      "review_quote": "how the performance degrades with summary quality"
+    },
+    {
+      "case_id": "rag-paperqa-benchmark-independence",
+      "source_group": "paperqa",
+      "split": "holdout",
+      "pages": [
+        5,
+        6,
+        7
+      ],
+      "review_id": "8ed94b5baabdd97a",
+      "mirror_line": 16986,
+      "manuscript_quote": "The LitQA dataset consists of 50 multiple-choice questions",
+      "review_quote": "I think you need a development and test set split"
+    },
+    {
+      "case_id": "rag-paperqa-citation-calibration",
+      "source_group": "paperqa",
+      "split": "holdout",
+      "pages": [
+        7,
+        8
+      ],
+      "review_id": "8ed94b5baabdd97a",
+      "mirror_line": 16986,
+      "manuscript_quote": "For context irrelevance only, all 237 citations were evaluated via GPT-4",
+      "review_quote": "What happens to the hallucination rate when the MC options are removed?"
+    },
+    {
+      "case_id": "rag-paperqa-knowledge-conflict",
+      "source_group": "paperqa",
+      "split": "holdout",
+      "pages": [
+        4,
+        5,
+        7,
+        8
+      ],
+      "review_id": "47dafbf7f3063a94",
+      "mirror_line": 16985,
+      "manuscript_quote": "The output of the ask LLM is added to the chunks from the context library",
+      "review_quote": "what would happen if there are knowledge conflicts raised with the parametric knowledge and retrieved knowledge?"
+    }
+  ],
+  "sources": {
+    "self-rag": {
+      "snapshot": "self-rag.json",
+      "snapshot_sha256": "e2b87285d9000cc6eca89b5d23bdd8ab60cc8be02115d90c419d5bb0b564d18e",
+      "manuscript_sha256": "d9eaa1398abac0df67a9d0933a5bf8b6d9d83d2e72da2a486073cd842dd52978",
+      "version": "2310.11511v1",
+      "discussion_url": "https://openreview.net/forum?id=hSyW5go0v8",
+      "mirror_commit": "29acea11ffe83efcc84f0f4cb123ab5c0c27d72a",
+      "retrieved_at": "2026-11-09T01:30:25.470429+00:00"
+    },
+    "recomp": {
+      "snapshot": "recomp.json",
+      "snapshot_sha256": "187c9579e2b099011ec1cf2248dae5af80f9ef8992d7edbf993fba56f0ef0106",
+      "manuscript_sha256": "9d8aa7881e786d6b3593fe6c60bc2e52944aee82ab6ca577097618baf8d21066",
+      "version": "2310.04408v1",
+      "discussion_url": "https://openreview.net/forum?id=mlJLVigNHp",
+      "mirror_commit": "29acea11ffe83efcc84f0f4cb123ab5c0c27d72a",
+      "retrieved_at": "2026-11-09T01:30:25.626211+00:00"
+    },
+    "ra-dit": {
+      "snapshot": "ra-dit.json",
+      "snapshot_sha256": "4af6767ff6bd0797bcd14ef680954f30a750ceeeda5bc0acaeac0edde318a882",
+      "manuscript_sha256": "7810cfa35c33c629da96f46948c5a0c180bf2409e041a59d654a6c92b927aa27",
+      "version": "2310.01352v1",
+      "discussion_url": "https://openreview.net/forum?id=22OTbutug9",
+      "mirror_commit": "29acea11ffe83efcc84f0f4cb123ab5c0c27d72a",
+      "retrieved_at": "2026-11-09T01:30:26.850864+00:00"
+    },
+    "long-context": {
+      "snapshot": "long-context.json",
+      "snapshot_sha256": "4b154f3c3326f9c2d2dce93f23350cc8cc703781b0bbff63fabf63fe779825d6",
+      "manuscript_sha256": "d71995a0f28a97eadec2bfedc68a3bcd1b6181360a9e299334aa680cc6f91545",
+      "version": "2310.03025v1",
+      "discussion_url": "https://openreview.net/forum?id=xw5nxFWMlo",
+      "mirror_commit": "29acea11ffe83efcc84f0f4cb123ab5c0c27d72a",
+      "retrieved_at": "2026-11-09T01:30:25.684875+00:00"
+    },
+    "raptor": {
+      "snapshot": "raptor.json",
+      "snapshot_sha256": "857e1e1a055df09ce657dff8c7154cdac8c112cedcfcc247806cdf5f6005ab24",
+      "manuscript_sha256": "01319e2e6e6ecfd504ee1bbda41d023f9e060bd3505ab3c161baa1d6d696cf75",
+      "version": "2401.18059v1",
+      "discussion_url": "https://openreview.net/forum?id=GN921JHCRw",
+      "mirror_commit": "29acea11ffe83efcc84f0f4cb123ab5c0c27d72a",
+      "retrieved_at": "2026-11-09T01:30:26.463489+00:00"
+    },
+    "paperqa": {
+      "snapshot": "paperqa.json",
+      "snapshot_sha256": "c6c3802175b60649806ede9bf0ee1b6012c0960a9169838806a7b519a1d50ada",
+      "manuscript_sha256": "0ead3684612367a1061076ebd7b907c13c5267c76e5c9006c0161fbedabc2e5b",
+      "version": "2312.07559v1",
+      "discussion_url": "https://openreview.net/forum?id=clU5xWyItb",
+      "mirror_commit": "29acea11ffe83efcc84f0f4cb123ab5c0c27d72a",
+      "retrieved_at": "2026-11-09T01:30:25.984344+00:00"
+    }
+  },
+  "dataset_sha256": "5fd307f0343a9d9b048d3b0b6eb98272e7e719711a3e980156bd7e5b8d942cca",
+  "export_sha256": {
+    "inputs.jsonl": "657e827af843117b618ff37a2305a22e1931b2201da3f00d9f74bba1672ec648",
+    "references.jsonl": "2b0f60c8a5be7cd33fd7f19ef2234e1c5070b6a1a743d92c2252a684b9c4d6ef",
+    "case-index.csv": "1a240a80319caf6a7b73df9f5eb6c9ce3a12e9a9ae8ab4d2d9ba306144c1b282",
+    "dataset-development.json": "387d5c70845e62e6dcba78d2c3945b2491a7ffb05c38534b6efab6c3a11d27c4",
+    "dataset-validation.json": "250921871a4c470d4d4b1ffbaa128682b9fe9889ffc20bc4c108a1eebb851ae4",
+    "dataset-holdout.json": "541e7518844493fc19390266ce3a8c2bd4819992e3ad753c1676084cba018945"
+  },
+  "crosscheck": {
+    "snapshot": "independent-review-crosscheck.json",
+    "sha256": "3979ff497bd0c21f8534b86b810addc835ce19cf9c527a51aa179f5971f8f357",
+    "matched_cases": 18,
+    "source_url": "https://huggingface.co/datasets/smallari/openreview-iclr2024-peer-reviews-RAW/resolve/259c437a57a69bd13659daf56c60c678fbfc92cf/data/raw-00000-of-00001.parquet?download=true"
+  }
+}
