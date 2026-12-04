@@ -19,7 +19,7 @@ from app.services.authorization import organization_lock
 
 router = APIRouter(prefix="/auth", tags=["身份"])
 settings = get_settings()
-COOKIE = "hg11_refresh"
+COOKIE = "hg_refresh"
 
 
 # 对使用 Cookie 的认证请求检查来源，防止第三方站点借用刷新凭据。

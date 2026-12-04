@@ -31,6 +31,8 @@ from app.modules.agents.registry import stage_label
 NEEDED = {'agents:use', 'skills:use', 'files:read', 'files:write'}
 TERMINAL = {'completed', 'failed', 'cancelled'}
 ERRORS = {
+    'WORKSPACE_ARCHIVED': '任务启动时的项目工作空间已归档。恢复该空间后可重试。',
+    'TASK_FILE_UNAVAILABLE': '本次使用的项目文件已不可访问，请重新选择材料。',
     'EXECUTION_POLICY_DENIED': '当前执行能力或组织策略已收紧，请检查权限后再启动；原有结果已保留。',
     'EXECUTION_POLICY_UNSUPPORTED': '执行权限协议不兼容，请更新执行器。',
     **access.MESSAGES,
@@ -111,11 +113,17 @@ def own(db, org, owner, run_id, lock=False):
 # 校验执行权限、定义和模型后建立运行、任务及阶段记录，冻结请求摘要与定义快照。
 # 同成员活动任务受部分唯一索引约束，重复请求号必须保持相同标准化输入。
 def create(db, ctx, body: ManuscriptRequest):
+    from app.modules.agents import workspace_scope
+    from app.services.project_workspaces import snapshot_for_conversation
     ctx = fresh_actor(db, ctx, 'agents:use', shared=True)
     access.retire_revoked(db, ctx.org_id, ctx.member.id, ctx.member.execution_epoch)
     values = body.model_dump(mode='json')
     if body.expected_permission_revision is None:
         values.pop('expected_permission_revision', None)
+    if body.expected_workspace_revision is None:
+        values.pop('expected_workspace_revision', None)
+    if not body.workspace_file_ids:
+        values.pop('workspace_file_ids', None)
     digest = hashlib.sha256(json.dumps(values, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     # 串行化同一成员提交，并使用数据库唯一约束作最后防线。
     db.scalar(select(Membership).where(Membership.id == ctx.member.id).with_for_update())
@@ -124,16 +132,19 @@ def create(db, ctx, body: ManuscriptRequest):
     if previous:
         if previous.request_digest != digest:
             fail(409, 'AGENT_REQUEST_CONFLICT', '相同请求编号不能提交不同写作要求')
+        validate_manuscript_sources(db, previous, ctx.permissions)
         return previous
     conversation = None
+    workspace = None
     if body.conversation_id:
         if 'chat:use' not in permissions(db, ctx.org_id, ctx.member.id):
             fail(403, 'FORBIDDEN', '会话写作需要对话权限')
         conversation = db.scalar(select(Conversation).where(Conversation.id == body.conversation_id,
             Conversation.org_id == ctx.org_id, Conversation.owner_id == ctx.member.id,
-            Conversation.archived_at.is_(None)).with_for_update())
+            Conversation.archived_at.is_(None)))
         if not conversation or not conversation.agent_key:
             fail(404, 'AGENT_CONVERSATION_NOT_FOUND', '文稿 Agent 会话不存在或无权访问')
+        workspace = snapshot_for_conversation(db, conversation, body.expected_workspace_revision)
         if 'agent_key' in body.model_fields_set and body.agent_key != conversation.agent_key:
             fail(422, 'AGENT_CONVERSATION_MISMATCH', '所选智能体与会话不匹配')
     definition = definitions.by_key(db, ctx.org_id, conversation.agent_key if conversation else body.agent_key)
@@ -148,22 +159,31 @@ def create(db, ctx, body: ManuscriptRequest):
         fail(422, 'AGENT_MODEL_UNAVAILABLE', '请选择本组织已启用的对话模型')
     if not export_ready():
         fail(503, 'DOCUMENT_FONT_MISSING', 'PDF 中文字体不可用，请配置后再生成')
-    brief = {k: v for k, v in values.items() if k not in ('model_config_id', 'client_request_id', 'conversation_id', 'agent_key')}
+    brief = {k: v for k, v in values.items() if k not in ('model_config_id', 'client_request_id', 'conversation_id', 'agent_key',
+                                                           'workspace_file_ids', 'expected_workspace_revision')}
+    previous_sources = []
     if conversation:
         previous_doc = db.scalar(select(AgentRun).where(AgentRun.org_id == ctx.org_id,
             AgentRun.owner_id == ctx.member.id, AgentRun.conversation_id == conversation.id,
             AgentRun.status == 'completed').order_by(AgentRun.created_at.desc(), AgentRun.id.desc()).limit(1))
         if previous_doc:
+            validate_manuscript_sources(db, previous_doc, ctx.permissions)
+            previous_sources = (previous_doc.workspace_snapshot or {}).get('sources', [])
             reference = '上一轮终稿（本轮修订依据）：\n' + markdown(Manuscript.model_validate(previous_doc.document))
             brief['previous_manuscript'] = reference
             if len(brief['reference_text']) + len(reference) > 12000:
                 fail(422, 'AGENT_CONTEXT_TOO_LARGE', '上一轮终稿与材料超过12000字符，请新建会话并提供精简材料')
+    materials = workspace_scope.manuscript_excerpts(db, ctx, workspace, body.workspace_file_ids, brief)
+    if materials or previous_sources:
+        selected_entries = {row['entry_id'] for row in materials}
+        carried = [source for source in previous_sources if source['entry_id'] not in selected_entries]
+        workspace = {**workspace, 'sources': [*materials, *carried]}
     _, budget = input_budget(model.provider, model.context_window_tokens, model.max_tokens)
     if estimate(prompt('planning', brief, definition=profile)) > budget:
         fail(422, 'AGENT_CONTEXT_TOO_LARGE', ERRORS['AGENT_CONTEXT_TOO_LARGE'])
     permission_snapshot = execution_policy.resolve_run_policy(db, ctx, conversation, body.expected_permission_revision)
     run = AgentRun(id=uuid4(), org_id=ctx.org_id, owner_id=ctx.member.id, client_request_id=body.client_request_id,
-        permission_snapshot=permission_snapshot,
+        permission_snapshot=permission_snapshot, workspace_snapshot=workspace,
         execution_epoch=ctx.member.execution_epoch,
         request_digest=digest, model_config_id=model.id, model_snapshot=model_stamp(model), brief=brief,
         title=body.title, conversation_id=body.conversation_id, agent_id=definition.id, agent_key=definition.key,
@@ -242,6 +262,15 @@ def response_diagnostics(value):
     return result
 
 
+def validate_manuscript_sources(db, row, allowed):
+    from app.modules.agents import workspace_scope
+    workspace = row.workspace_snapshot or {}
+    try:
+        workspace_scope.validate_sources(db, row.org_id, row.owner_id, workspace, workspace.get('sources', []), allowed)
+    except ModelCallError as exc:
+        fail(409, exc.code, exc.message)
+
+
 # 组装用户可见的运行状态、阶段、产物与恢复提示；返回学术或知识内容前重新核对依赖权限。
 def public(db, row, detail=True):
     if row.project_id:
@@ -257,6 +286,17 @@ def public(db, row, detail=True):
         'model_config_id': row.model_config_id, 'conversation_id': row.conversation_id,
         'error_code': row.last_error_code, 'error_message': ERRORS.get(row.last_error_code, '模型或服务调用未完成，请重试') if row.last_error_code else None}
     if detail:
+        workspace = row.workspace_snapshot or {}
+        if workspace.get('sources'):
+            from app.modules.agents import workspace_scope
+            try:
+                workspace_scope.validate_sources(db, row.org_id, row.owner_id, workspace, workspace['sources'],
+                    permissions(db, row.org_id, row.owner_id))
+            except ModelCallError:
+                data.update(brief={}, outline=None, review=[], document=None, document_markdown='', steps=[], artifacts=[],
+                            can_retry=False, restart_required=True, error_message='工作空间材料已不可用，请重新选择资料')
+                return data
+            data['workspace_sources'] = workspace['sources']
         message = db.get(Message, row.id) if row.conversation_id else None
         data.update(message_id=message.id if message else None, **message_feedback.snapshot(message))
         steps = list(db.scalars(select(AgentStep).where(AgentStep.run_id == row.id).order_by(AgentStep.position)))
@@ -295,8 +335,11 @@ def public(db, row, detail=True):
 
 # 在成员锁内复核失败运行，保留已完成检查点并重置待继续的任务和消息状态。
 def retry(db, ctx, run_id):
+    from app.modules.agents import workspace_scope
     ctx = fresh_actor(db, ctx, 'agents:use', shared=True)
     db.scalar(select(Membership).where(Membership.id == ctx.member.id).with_for_update())
+    previous = own(db, ctx.org_id, ctx.member.id, run_id)
+    workspace_scope.active(db, previous.org_id, previous.owner_id, previous.workspace_snapshot, retry=True)
     row = own(db, ctx.org_id, ctx.member.id, run_id, lock=True)
     execution_policy.require_run(db, row, ctx.permissions)
     access.assert_epoch(db, ctx, row)
@@ -377,6 +420,10 @@ def verify_lease_deadline(deadline, now):
 def verify_running_access(db, run, task, now):
     """检查最新授权与租约期限。所有调用者已持有本组织共享锁。"""
     allowed = permissions(db, run.org_id, run.owner_id)
+    from app.modules.agents import workspace_scope
+    workspace = getattr(run, 'workspace_snapshot', None) or {}
+    workspace_scope.active(db, run.org_id, run.owner_id, workspace)
+    workspace_scope.validate_sources(db, run.org_id, run.owner_id, workspace, workspace.get('sources', []), allowed)
     execution_policy.check_run(db, run, allowed)
     verify_lease_deadline(task.lease_until, now)
     access.boundary(db, run.org_id, run.owner_id, run.execution_epoch)
@@ -534,6 +581,7 @@ def checkpoint(job, name, value, metrics):
 
 # 在最终授权及取消复核下发布私有产物、关联文件并提交完成事件和会话消息。
 def publish(job, doc):
+    from app.modules.agents import workspace_scope
     with running_transaction(job) as (db, run, _):
         execution_policy.verify_agent(db, run, 'personal_artifact', permissions(db, run.org_id, run.owner_id))
     import re
@@ -555,6 +603,7 @@ def publish(job, doc):
                 db.add(file)
                 db.flush()
                 db.add(AgentArtifact(org_id=run.org_id, owner_id=run.owner_id, run_id=run.id, file_id=file.id, format=fmt))
+                workspace_scope.publish(db, run, run.workspace_snapshot, file, f'manuscript:{run.id}:{fmt}')
             step = db.scalar(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.name == 'exporting'))
             step.status, step.finished_at = 'completed', datetime.now(UTC)
             step.details = {'formats': list(files), 'total_bytes': sum(map(len, files.values())), 'authorization': decision}
@@ -566,7 +615,17 @@ def publish(job, doc):
             db.add(AuditLog(org_id=run.org_id, actor_id=member.user_id, action='agent.run.completed', resource_type='agent_run',
                 resource_id=str(run.id), request_id=str(run.id), details=step.details))
     except Exception as exc:
+        # 数据库提交应答丢失时，确认引用状态后再补偿本租约上传的对象。
+        try:
+            with SessionFactory.begin() as db:
+                set_memory_scope(db, job['org_id'], job['owner_id'])
+                retained = set(db.scalars(select(FileAsset.object_key).where(FileAsset.org_id == job['org_id'],
+                    FileAsset.owner_id == job['owner_id'], FileAsset.object_key.in_([key for _, key, _ in uploaded]))))
+        except Exception:
+            raise exc
         for _, key, _ in uploaded:
+            if key in retained:
+                continue
             try:
                 storage.remove_object(bucket, key)
             except Exception:

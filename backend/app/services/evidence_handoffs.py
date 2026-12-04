@@ -24,6 +24,7 @@ class CitationRef(Strict):
 
 
 class HandoffRequest(Strict):
+    expected_workspace_revision: int | None = Field(default=None, ge=0, strict=True)
     client_request_id: UUID
     content: str = Field(min_length=1, max_length=6000)
     citations: list[CitationRef] = Field(min_length=1, max_length=8)
@@ -134,7 +135,10 @@ def prepare_handoff(db, ctx, source_id, body):
     if (not source or source.org_id != ctx.org_id or source.owner_id != ctx.member.id
             or source.archived_at or source.agent_key):
         fail(404, 'HANDOFF_SOURCE_UNAVAILABLE', '原问答会话不可用')
-    signature = checksum(str(source.id) + json.dumps(body.model_dump(mode='json'), sort_keys=True))
+    values = body.model_dump(mode='json')
+    if body.expected_workspace_revision is None:
+        values.pop('expected_workspace_revision', None)
+    signature = checksum(str(source.id) + json.dumps(values, sort_keys=True))
     previous = db.scalar(select(TaskRun).where(TaskRun.org_id == ctx.org_id, TaskRun.owner_id == ctx.member.id,
         TaskRun.client_request_id == body.client_request_id))
     receipt = db.get(Message, academic_receipt_id(ctx, body.client_request_id))
@@ -165,12 +169,16 @@ def create_academic(db, ctx, source_id, body):
         return service.own(db, ctx, UUID(receipt.run_details['academic_project_id']))
     if not get_settings().knowledge_academic_handoff_enabled:
         fail(409, 'HANDOFF_DISABLED', '学术写作交接暂未启用')
+    from app.services.project_workspaces import snapshot_for_conversation
+    snapshot_for_conversation(db, source, body.expected_workspace_revision)
     _, template = service.template(db, ctx, body.template_version_id)
     fields = {field['key']: body.content for field in template.definition['fields']
               if field['key'] == 'research_question' and len(body.content) <= field['max_length']}
     project = service.create(db, ctx, ProjectIn(template_version_id=template.id, title='知识资料学术写作',
         fields=fields, target_length=template.definition['target_length']))
-    db.get(Conversation, project.conversation_id).model_config_id = source.model_config_id
+    target = db.get(Conversation, project.conversation_id)
+    target.model_config_id = source.model_config_id
+    target.project_workspace_id = source.project_workspace_id
     groups = {}
     for ref, excerpt in zip(refs, excerpts, strict=True):
         doc = groups.setdefault((ref['document_id'], ref['document_version']), (excerpt['title'], []))
@@ -201,6 +209,8 @@ def create(db, ctx, source_id, body):
         return previous
     if not get_settings().knowledge_plan_handoff_enabled:
         fail(409, 'HANDOFF_DISABLED', '知识报告入口暂未启用，原问答仍可使用')
+    from app.services.project_workspaces import snapshot_for_conversation
+    snapshot_for_conversation(db, source, body.expected_workspace_revision)
     from app.modules.agents.document_workspace import section_output_tokens
     from app.modules.agents.knowledge_report import REPORT_TARGET_CHARACTERS
     from app.services.context_builder import estimate, input_budget
@@ -213,7 +223,7 @@ def create(db, ctx, source_id, body):
             fail(422, 'TASK_CONTEXT_TOO_LARGE', '所选原文超过模型输入预算，请减少所选引文或缩短要求')
     task = TaskCreate(content=body.content.strip(), client_request_id=body.client_request_id)
     target = Conversation(org_id=ctx.org_id, owner_id=ctx.member.id, title='知识资料规划报告',
-        chat_mode='plan', model_config_id=source.model_config_id)
+        project_workspace_id=source.project_workspace_id, chat_mode='plan', model_config_id=source.model_config_id)
     db.add(target)
     db.flush()
     run = task_runs.create(db, ctx, target.id, task)

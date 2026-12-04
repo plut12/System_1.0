@@ -2,7 +2,7 @@
 import type { Attachment } from '../api/conversation'
 import type { CapabilityChoice } from '../api/turnCapabilities'
 
-export interface ConversationDraft { text: string; attachments: Attachment[]; capability?: CapabilityChoice; readAttachments?: boolean }
+export interface ConversationDraft { text: string; attachments: Attachment[]; capability?: CapabilityChoice; readAttachments?: boolean; workspace?: { id: string; name: string } }
 const prefix = 'haigong:conversation-draft:v1:'
 const fallback = new Map<string, ConversationDraft>()
 let generation = 0
@@ -22,6 +22,7 @@ function storedText(value: unknown): string {
 function normalize(value: unknown): ConversationDraft {
   const row = value as Partial<ConversationDraft> | null
   return {
+    ...(typeof row?.workspace?.id === 'string' && typeof row.workspace.name === 'string' ? { workspace: { id: row.workspace.id, name: row.workspace.name } } : {}),
     ...(row?.attachments?.length && typeof row.readAttachments === 'boolean' ? { readAttachments: row.readAttachments } : {}),
     ...(row?.capability?.selection && ['skill','expert','tool','review'].includes(row.capability.selection.kind)
         && typeof row.capability.selection.key === 'string' && typeof row.capability.label === 'string'
@@ -31,6 +32,9 @@ function normalize(value: unknown): ConversationDraft {
       !!file && typeof file.id === 'string' && typeof file.name === 'string' && typeof file.size_bytes === 'number'
       && Number.isFinite(file.size_bytes) && typeof file.status === 'string').slice(0, 10).map(/* 只持久化恢复附件所需的标识、名称、大小与状态。 */ file => ({
         id: file.id, name: file.name, size_bytes: file.size_bytes, status: file.status,
+        ...(typeof file.workspace_source_id === 'string' ? { workspace_source_id:file.workspace_source_id } : {}),
+        ...(typeof file.workspace_entry_id === 'string' ? { workspace_entry_id:file.workspace_entry_id } : {}),
+        ...(typeof file.workspace_source_name === 'string' ? { workspace_source_name:file.workspace_source_name } : {}),
       })) : [],
   }
 }
@@ -46,13 +50,13 @@ export function writeConversationDraft(key: string, draft: ConversationDraft, ex
   const clean = normalize(draft)
   fallback.set(key, clean)
   try {
-    if (!clean.text && !clean.attachments.length && !clean.capability) sessionStorage.removeItem(key)
+    if (!clean.text && !clean.attachments.length && !clean.capability && !clean.workspace) sessionStorage.removeItem(key)
     else sessionStorage.setItem(key, JSON.stringify(clean))
   } catch { /* 标签页存储已满或不可用时，仍可在当前页面从内存恢复草稿。 */ }
 }
 
 const pendingRequests = new Map<string, { signature: string; id: string }>()
-export function pendingRequest(key: string, signature: string, proposedId: string, kind: 'task' | 'note' = 'task') {
+export function pendingRequest(key: string, signature: string, proposedId: string, kind: 'task' | 'note' | 'create' = 'task') {
   if (!key) return proposedId
   const entry = key + ':pending-' + kind
   const cached = pendingRequests.get(entry)
@@ -67,7 +71,7 @@ export function pendingRequest(key: string, signature: string, proposedId: strin
   return id
 }
 
-export function clearPendingRequest(key: string, id: string, kind: 'task' | 'note' = 'task') {
+export function clearPendingRequest(key: string, id: string, kind: 'task' | 'note' | 'create' = 'task') {
   const entry = key + ':pending-' + kind
   if (pendingRequests.get(entry)?.id === id) pendingRequests.delete(entry)
   try {
@@ -80,7 +84,7 @@ export function clearConversationDrafts() {
   try {
     for (let index = sessionStorage.length - 1; index >= 0; index--) {
       const key = sessionStorage.key(index)
-      if (key?.startsWith(prefix)) sessionStorage.removeItem(key)
+      if (key?.startsWith(prefix) || key?.startsWith('haigong:workspace-import:')) sessionStorage.removeItem(key)
     }
   } catch { /* 隐私浏览模式下存储接口可能不可用。 */ }
 }

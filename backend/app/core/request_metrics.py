@@ -144,8 +144,13 @@ class RequestMetricsMiddleware:
             headers = dict(scope.get('headers', []))
             length = headers.get(b'content-length')
             maximum, code, message = None, '', ''
-            if scope['method'] == 'POST' and path == '/api/v1/files':
-                maximum, code, message = self.settings.max_upload_bytes + 1024 * 1024, 'FILE_TOO_LARGE', '文件不能超过 20 MiB'
+            workspace_upload = (scope['method'] == 'PUT' and path.startswith('/api/v1/workspaces/')
+                                and '/imports/' in path and '/items/' in path)
+            connector_upload = (scope['method'] == 'PUT' and path.startswith('/api/v1/connectors/jobs/')
+                                and path.endswith('/content'))
+            if (scope['method'] == 'POST' and path == '/api/v1/files') or workspace_upload or connector_upload:
+                maximum = self.settings.max_upload_bytes + 1024 * 1024
+                code, message = 'FILE_TOO_LARGE', '文件超过上传大小限制'
             elif scope['method'] == 'POST' and path.startswith('/api/v1/admin/capability-packages'):
                 maximum, code, message = 17 * 1024 * 1024, 'CAPABILITY_PACKAGE_TOO_LARGE', '实现包不能超过16MiB'
             if maximum is not None and length is not None and (not length.isdigit() or int(length) > maximum):

@@ -1,4 +1,4 @@
-name: haigong-system11
+name: haigong-system1
 services:
   postgres:
     image: postgres:16
@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: haigong_owner
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/init_env.py}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Run scripts/init_env.py}
-    ports: ["127.0.0.1:15433:5432"]
+    ports: ["127.0.0.1:15432:5432"]
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/init-db.sh:/docker-entrypoint-initdb.d/01-app-role.sh:ro
@@ -22,7 +22,7 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
-    ports: ["127.0.0.1:16380:6379"]
+    ports: ["127.0.0.1:16379:6379"]
     volumes: ["redis_data:/data"]
     healthcheck:
       test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping"]
@@ -36,7 +36,7 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
     command: server /data --console-address :9001
-    ports: ["127.0.0.1:19002:9000", "127.0.0.1:19003:9001"]
+    ports: ["127.0.0.1:19000:9000", "127.0.0.1:19001:9001"]
     volumes: ["minio_data:/data"]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
@@ -71,7 +71,7 @@ services:
     volumes:
       - milvus_data:/var/lib/milvus
       - ./infra/milvus.yaml:/milvus/configs/user.yaml:ro
-    ports: ["127.0.0.1:19532:19530"]
+    ports: ["127.0.0.1:19531:19530"]
     depends_on:
       etcd: {condition: service_healthy}
       minio: {condition: service_healthy}

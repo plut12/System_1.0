@@ -1,10 +1,13 @@
 <!-- 管理会话输入、模型与专家选择、附件和语音输入，并向会话页面提交草稿。 -->
 <script setup lang="ts">
-import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { NButton, NCheckbox, NInput, NModal, NPagination, NPopover, NSelect, NSpin, NTooltip, useMessage } from 'naive-ui'
 import { ArrowUp, Check, ChevronDown, FilePenLine, FileText, FolderOpen, Layers, ListChecks, MessageCircle, Mic, MicOff, RefreshCw, Settings2, Sparkles, Square, Undo2, X } from 'lucide-vue-next'
+import WorkspaceControl from './WorkspaceControl.vue'
+import WorkspaceLinkButton from './WorkspaceLinkButton.vue'
 import ComposerAddMenu from './ComposerAddMenu.vue'
+import ComposerModeOptions from './ComposerModeOptions.vue'
 import ExpertPickerModal from './ExpertPickerModal.vue'
 import PermissionModeControl from './PermissionModeControl.vue'
 import KnowledgePickerModal from './KnowledgePickerModal.vue'
@@ -20,6 +23,7 @@ const props = defineProps<{
   draft: string; attachments: Attachment[]; modelId: string | null; models: ChatModel[]; scopeKey: string
   busy: boolean; modelSaving: boolean; optionsLoading: boolean; optionsError: string; unavailableModel: boolean
   readAttachments?: boolean
+  landing?: boolean
   askFilesEnabled?: boolean
   conversationId?: string
   generating: boolean; stopping?: boolean; allowDraftWhileBusy?: boolean
@@ -46,6 +50,9 @@ const emit = defineEmits<{
 }>()
 const auth = useAuth(), router = useRouter(), toast = useMessage()
 const permissionBlocked = ref(false)
+const contextBarId = useId()
+const contextBar = ref<HTMLElement>()
+const editingToolbar = ref<HTMLElement>()
 const fileInput = ref<HTMLInputElement>(), uploading = ref(false), uploadName = ref('')
 const textInput = ref<HTMLTextAreaElement>()
 const draftLimit = computed(() => props.agent ? 6000 : 20000)
@@ -120,6 +127,9 @@ function positionModelMenu() {
   }
 }
 const addMenu = ref<InstanceType<typeof ComposerAddMenu>>(), expertPickerOpen = ref(false)
+type ToolbarMenu = 'add' | 'mode' | 'workspace' | 'permission'
+const toolbarMenu = ref<ToolbarMenu | null>(null)
+const modeTrigger = ref<HTMLButtonElement>(), modePanel = ref<HTMLElement>()
 const expertActionsOpen = ref(false)
 const expertActionsMenu = ref<HTMLElement>(), expertActionsTrigger = ref<HTMLButtonElement>()
 const expertMenuPoint = ref<{ x: number; y: number; placement: 'top' | 'top-start' }>({ x: 0, y: 0, placement: 'top-start' })
@@ -215,6 +225,11 @@ watch(/** 会话、模型、模式和外部忙碌状态改变时使在途请求�
   })
 onUnmounted(/** 离开输入区即取消网络请求，避免旧响应修改下一页面。 */ cancelEnhancement)
 let resizeObserver: ResizeObserver | undefined
+function alignContextMenus() {
+  if (!props.landing || !contextBar.value || !editingToolbar.value) return
+  const clearance = contextBar.value.getBoundingClientRect().top - editingToolbar.value.getBoundingClientRect().top
+  contextBar.value.style.setProperty('--context-menu-clearance', Math.max(0, clearance + 6) + 'px')
+}
 /** 按实际内容重算文本框高度，避免固定行数裁剪输入或产生无效空白。 */
 function resizeInput() {
   const input = textInput.value
@@ -227,14 +242,62 @@ onMounted(/** 挂载后测量文本框并观察宽度变化，只在布局需要
   resizeInput()
   let width = 0
   resizeObserver = new ResizeObserver(/** 尺寸变化时更新实际视口或输入宽度，仅在需要时重排并尊重用户的滚动跟随选择。 */ entries => {
-    const nextWidth = entries[0]?.contentRect.width || 0
-    if (nextWidth !== width) { width = nextWidth; resizeInput(); positionModelMenu() }
+    const inputWidth = entries.find(entry => entry.target === textInput.value)?.contentRect.width
+    if (inputWidth !== undefined && inputWidth !== width) { width = inputWidth; resizeInput(); positionModelMenu() }
+    alignContextMenus()
   })
   if (textInput.value) resizeObserver.observe(textInput.value)
+  if (editingToolbar.value) resizeObserver.observe(editingToolbar.value)
 })
 onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并阻止旧异步响应继续写入页面。 */ () => resizeObserver?.disconnect())
 defineExpose({ focus: /** 向父组件暴露输入框聚焦能力，不暴露内部附件或模型状态的直接修改。 */ () => textInput.value?.focus() })
 const pickerOpen = ref(false), filesLoading = ref(false), filesError = ref('')
+const addMenuDisabled = computed(() => props.busy || uploading.value || enhancing.value || pickerOpen.value
+  || expertPickerOpen.value || expertActionsOpen.value || knowledgePickerOpen.value)
+const modeMenuDisabled = computed(() => addMenuDisabled.value || props.modelSaving)
+
+function setToolbarMenu(menu: ToolbarMenu, open: boolean) {
+  if (open) {
+    if (menu === 'workspace' || menu === 'permission') alignContextMenus()
+    modelMenuOpen.value = false
+    toolbarMenu.value = menu
+    if (menu === 'mode') void nextTick(() => modePanel.value?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus())
+  } else if (toolbarMenu.value === menu) toolbarMenu.value = null
+}
+
+function modeKey(event: KeyboardEvent) {
+  const keys = ['ArrowUp', 'ArrowDown', 'Home', 'End']
+  if (!keys.includes(event.key)) return
+  const buttons = Array.from(modePanel.value?.querySelectorAll<HTMLButtonElement>('button') || [])
+  if (!buttons.length) return
+  event.preventDefault()
+  const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+  const target = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+    : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+  buttons[target]?.focus()
+}
+function closeModeMenu() {
+  setToolbarMenu('mode', false)
+  modeTrigger.value?.focus()
+}
+
+function chooseMode(mode: ChatMode) {
+  closeModeMenu()
+  emit('mode-change', mode)
+}
+watch([() => props.scopeKey, () => props.agent, modeMenuDisabled], () => { toolbarMenu.value = null })
+function markWorkspaceLink(file: Attachment) {
+  emit('update:attachments', props.attachments.map(current => current.id === file.id ? file : current))
+}
+function addWorkspaceFile(file: Attachment) {
+  const existing = props.attachments.find(f => f.id === file.id)
+  if (existing) {
+    emit('update:attachments',props.attachments.map(f=>f.id === file.id ? file : f))
+  } else if (props.attachments.length < limit) emit('update:attachments',[...props.attachments,file])
+  else {toast.warning('每条消息最多添加 10 个附件');return}
+  if (props.askFilesEnabled && !props.agent && props.mode !== 'plan') emit('update:readAttachments',true)
+  void nextTick(()=>textInput.value?.focus())
+}
 const modelMenuOpen = ref(false)
 /** 将技能选择或移除交给父级持久化，输入区不自行改写会话绑定。 */
 function chooseSkill(value: string | null) { emit('skill-change', value) }
@@ -322,7 +385,14 @@ function uploadFromPicker() { emit('update:attachments', [...picked.value]); pic
 // 将本次选择的文件一次性传给输入区，关闭文件选择器。
 function confirmFiles() { emit('update:attachments', [...picked.value]); pickerOpen.value = false }
 /** 同步模型下拉显示状态，忙碌期间不弹出选择菜单。 */
-function showModels(value: boolean) { modelMenuOpen.value = value; if (value) { positionModelMenu(); emit('refresh-models') } }
+function showModels(value: boolean) {
+  modelMenuOpen.value = value
+  if (value) {
+    toolbarMenu.value = null
+    positionModelMenu()
+    emit('refresh-models')
+  }
+}
 /** 统一 Enter 和按钮提交的忙碌、空输入及上传检查，再把保存或生成交给父级。 */
 function submit() {
   if (!props.busy && !permissionBlocked.value && !uploading.value && !enhancing.value && !speechActive.value && (props.draft.trim() || props.attachments.length)) {
@@ -410,10 +480,11 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
 <template>
   <div class="composer-area conversation-composer">
     <slot name="turn-selection" />
+    <div class="composer-frame" :class="{ 'composer-frame-layered': landing }">
     <form ref="composerForm" class="composer chat-composer" @submit.prevent="submit" @keydown="speechKeydown">
       <slot name="context" />
       <div v-if="attachments.length || uploading" class="composer-attachments" :aria-label="askFiles ? '待提问附件' : planFiles ? '待规划读取附件' : '待保存附件'">
-        <div v-for="file in attachments" :key="file.id" class="draft-attachment"><span class="attachment-file-icon"><FileText :size="19" /></span><span><strong :title="file.name">{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}<template v-if="!agent"> · {{ askFiles ? '随问题读取' : planFiles ? '待规划读取' : turnLabel ? '随任务提交' : '仅保存' }}</template></small></span><button type="button" class="icon-button" :aria-label="`移除附件 ${file.name}`" title="从本条消息移除附件" :disabled="busy || uploading" @click="remove(file.id)"><X :size="14" /></button></div>
+        <div v-for="file in attachments" :key="file.id" class="draft-attachment"><span class="attachment-file-icon"><FileText :size="19" /></span><span><strong :title="file.name">{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}<template v-if="file.workspace_source_id"> · {{file.workspace_source_name || '项目引用'}}</template><template v-if="!agent"> · {{ askFiles ? '随问题读取' : planFiles ? '待规划读取' : turnLabel ? '随任务提交' : '仅保存' }}</template></small></span><WorkspaceLinkButton :file="file" @linked="markWorkspaceLink"/><button type="button" class="icon-button" :aria-label="`移除附件 ${file.name}`" title="从本条消息移除附件" :disabled="busy || uploading" @click="remove(file.id)"><X :size="14" /></button></div>
         <span v-if="uploading" class="upload-progress" role="status"><NSpin :size="14" /> 正在上传 {{ uploadName }}</span>
       </div>
       <div v-if="chooseAttachmentUse" class="composer-attachment-guidance">
@@ -437,12 +508,33 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
       />
       <p id="chat-input-limit" role="status" aria-atomic="true" class="composer-limit-warning">{{ lengthWarning }}</p>
       <p v-if="nearLimit" id="chat-input-count" class="composer-character-count">{{ draftSize.toLocaleString('en-US') }} / {{ draftLimit.toLocaleString('en-US') }} 字</p>
-      <div class="chat-composer-toolbar">
+      <div ref="editingToolbar" class="chat-composer-toolbar">
         <div class="composer-tools">
           <!-- 能力标签紧跟添加按钮；对话模式与专家仍使用原有选择及执行流程。 -->
-          <ComposerAddMenu ref="addMenu" :turn-picker="turnPicker" @turn-picker="emit('turn-picker')" :ask-files-enabled="askFilesEnabled" :disabled="busy || uploading || enhancing || pickerOpen || expertPickerOpen || expertActionsOpen || knowledgePickerOpen" :scope-key="scopeKey" :agent="agent" :agent-files="agentFiles" :agent-settings-label="agentSettingsLabel" :agent-files-unavailable-reason="agentFilesUnavailableReason" :mode="mode" @pick-knowledge="openKnowledge" :skills="skills || []" :selected-skill="selectedSkill" :options-loading="optionsLoading" :options-error="optionsError" @upload="fileInput?.click()" @pick-files="openFiles" @agent-settings="emit('agent-settings')" @agent-change="emit('agent-change', $event)" @skill-change="chooseSkill" @mode-change="emit('mode-change', $event)" @refresh-options="emit('refresh-models')" @browse-agents="browseExperts" @browse-skills="router.push({path:'/agents',query:{tab:'skills', from:conversationId}})" />
-          <PermissionModeControl :conversation-id="conversationId" :busy="busy || modelSaving || uploading || enhancing" @blocked="permissionBlocked = $event" />
-          <button v-if="!agent" type="button" class="composer-mode-context composer-context-button" :class="{ planning: mode === 'plan' }" :aria-label="`切换对话模式，当前${mode === 'plan' ? '规划' : '仅问答'}`" :title="mode === 'plan' ? '规划：确认清单后执行，过程中可补充或停止' : '仅问答：回答问题、分析材料和讨论思路'" :disabled="busy || modelSaving || uploading || enhancing" @click="addMenu?.openPanel('mode')"><ListChecks v-if="mode === 'plan'" :size="15" /><MessageCircle v-else :size="15" /><span>{{ mode === 'plan' ? '规划' : '仅问答' }}</span><ChevronDown :size="12" /></button>
+          <ComposerAddMenu ref="addMenu" :suppress-hint="toolbarMenu !== null || modelMenuOpen" :show="toolbarMenu === 'add'" @update:show="setToolbarMenu('add', $event)" :turn-picker="turnPicker" @turn-picker="emit('turn-picker')" :ask-files-enabled="askFilesEnabled" :disabled="addMenuDisabled" :scope-key="scopeKey" :agent="agent" :agent-files="agentFiles" :agent-settings-label="agentSettingsLabel" :agent-files-unavailable-reason="agentFilesUnavailableReason" :mode="mode" @pick-knowledge="openKnowledge" :skills="skills || []" :selected-skill="selectedSkill" :options-loading="optionsLoading" :options-error="optionsError" @upload="fileInput?.click()" @pick-files="openFiles" @agent-settings="emit('agent-settings')" @agent-change="emit('agent-change', $event)" @skill-change="chooseSkill" @mode-change="emit('mode-change', $event)" @refresh-options="emit('refresh-models')" @browse-agents="browseExperts" @browse-skills="router.push({path:'/agents',query:{tab:'skills', from:conversationId}})" />
+          <!-- 在首页移动原有控件，发送首条消息后继续使用同一份空间与权限状态。 -->
+          <Teleport defer :to="'#' + contextBarId" :disabled="!landing">
+            <WorkspaceControl :show="toolbarMenu === 'workspace'" :disabled="modeMenuDisabled" @update:show="setToolbarMenu('workspace', $event)" @reference="addWorkspaceFile" />
+            <PermissionModeControl :show="toolbarMenu === 'permission'" :conversation-id="conversationId" :busy="busy || modelSaving || uploading || enhancing" @update:show="setToolbarMenu('permission', $event)" @blocked="permissionBlocked = $event" />
+          </Teleport>
+          <NPopover v-if="!agent" :show="toolbarMenu === 'mode'" @update:show="setToolbarMenu('mode', $event)"
+            trigger="click" placement="top-start" raw :show-arrow="false" :disabled="modeMenuDisabled">
+            <template #trigger>
+              <button ref="modeTrigger" type="button" class="composer-mode-context composer-context-button" :class="{ planning: mode === 'plan' }"
+                :aria-label="`切换对话模式，当前${mode === 'plan' ? '规划' : '仅问答'}`" aria-haspopup="dialog" :aria-expanded="toolbarMenu === 'mode'"
+                :title="mode === 'plan' ? '规划：确认清单后执行，过程中可补充或停止' : '仅问答：回答问题、分析材料和讨论思路'" :disabled="modeMenuDisabled"
+                @keydown.down.prevent="setToolbarMenu('mode', true)">
+                <ListChecks v-if="mode === 'plan'" :size="15" /><MessageCircle v-else :size="15" />
+                <span>{{ mode === 'plan' ? '规划' : '仅问答' }}</span><ChevronDown :size="12" />
+              </button>
+            </template>
+            <div v-if="toolbarMenu === 'mode'" class="composer-add-menu" @keydown="modeKey" @keydown.esc.stop.prevent="closeModeMenu">
+              <section ref="modePanel" class="composer-add-panel" role="dialog" aria-label="选择模式">
+                <header class="composer-add-panel-heading"><strong>选择模式</strong></header>
+                <ComposerModeOptions :mode="mode" @select="chooseMode" />
+              </section>
+            </div>
+          </NPopover>
           <div v-if="agent" class="composer-agent-context"><div class="composer-agent-badge" role="group" aria-label="当前专家">
             <button ref="expertActionsTrigger" type="button" class="composer-agent-label" @click="expertActionsOpen = !expertActionsOpen" @keydown.down.prevent="expertActionsOpen = true" @keydown.esc.stop.prevent="expertActionsOpen = false" :disabled="busy || modelSaving || uploading || enhancing" :aria-label="`当前专家：${agent.name}，更换或调整`" aria-haspopup="menu" :aria-expanded="expertActionsOpen" :title="agent.name"><FilePenLine :size="16" /><span>{{ agent.name }}</span><ChevronDown :size="12" /></button>
             <NPopover v-model:show="expertActionsOpen" trigger="manual" :placement="expertMenuPoint.placement" :x="expertMenuPoint.x" :y="expertMenuPoint.y" raw :show-arrow="false" :disabled="busy || modelSaving || uploading || enhancing" @clickoutside="expertActionsOpen = false">
@@ -481,6 +573,8 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
       <p v-if="!agent && selectedSkill && !selectedSkill.chat_available" class="composer-skill-unavailable" role="alert">{{ selectedSkill.chat_unavailable_reason }}</p>
       <input ref="fileInput" type="file" class="sr-only" multiple aria-label="上传会话附件" accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg" @change="upload" />
     </form>
+    <div v-show="landing" :id="contextBarId" ref="contextBar" class="composer-context-bar" role="group" aria-label="会话工作空间与执行权限"></div>
+    </div>
     <p v-if="busy && allowDraftWhileBusy" class="composer-next-draft" role="status">当前任务正在处理；可以准备下一条要求，尚未发送。</p>
     <p v-if="enhancing" class="composer-enhancement-status" role="status">正在增强提示词，再次点击可取消。</p>
     <div v-if="optionsError" class="composer-notice" role="alert">{{ optionsError }} <button type="button" @click="emit('refresh-models')">重试</button></div>
@@ -493,7 +587,7 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
       <form class="attachment-picker-search" @submit.prevent="searchFiles"><NInput v-model:value="fileSearch" clearable placeholder="按文件名搜索全部文件" :input-props="{ 'aria-label': '搜索会话附件' }" @clear="fileSearch = ''; searchFiles()" /><NButton attr-type="submit" :loading="filesLoading">搜索</NButton><NButton v-if="auth.can('files:write')" :disabled="busy || uploading" @click="uploadFromPicker">上传新文件</NButton></form>
       <p v-if="filesError" class="inline-error">{{ filesError }} <NButton text @click="loadFiles">重试</NButton></p>
       <NSpin :show="filesLoading"><div class="attachment-picker-list">
-        <label v-for="file in files" :key="file.id" class="attachment-picker-row" :class="{ unavailable: file.status !== 'ready' }"><NCheckbox :checked="picked.some(/** 按文件 ID 判断该项是否已勾选，保持复选框与待选列表一致。 */ row => row.id === file.id)" :disabled="file.status !== 'ready' || (!picked.some(/** 判断待选列表是否已有该文件，达到上限后仍允许取消已有选择。 */ row => row.id === file.id) && picked.length >= limit)" :aria-label="`选择附件 ${file.name}`" @update:checked="/** 把该文件的复选变化交给有数量限制的选择逻辑。 */ value => toggle(file, value)" /><FileText :size="21" /><span><strong>{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}<template v-if="file.status !== 'ready'"> · 当前不可添加</template></small></span><Check v-if="picked.some(/** 按文件 ID 判断是否显示已选择标记。 */ row => row.id === file.id)" class="attachment-picked" :size="16" /></label>
+        <label v-for="file in files" :key="file.id" class="attachment-picker-row" :class="{ unavailable: file.status !== 'ready' }"><NCheckbox :checked="picked.some(/** 按文件 ID 判断该项是否已勾选，保持复选框与待选列表一致。 */ row => row.id === file.id)" :disabled="file.status !== 'ready' || (!picked.some(/** 判断待选列表是否已有该文件，达到上限后仍允许取消已有选择。 */ row => row.id === file.id) && picked.length >= limit)" :aria-label="`选择附件 ${file.name}`" @update:checked="/** 把该文件的复选变化交给有数量限制的选择逻辑。 */ value => toggle(file, value)" /><FileText :size="21" /><span><strong>{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}<template v-if="file.workspace_source_id"> · {{file.workspace_source_name || '项目引用'}}</template><template v-if="file.status !== 'ready'"> · 当前不可添加</template></small></span><Check v-if="picked.some(/** 按文件 ID 判断是否显示已选择标记。 */ row => row.id === file.id)" class="attachment-picked" :size="16" /></label>
         <div v-if="!files.length && !filesLoading && !filesError" class="attachment-picker-empty"><FolderOpen :size="32" /><strong>{{ fileSearch ? '没有找到匹配文件' : '文件空间暂无资料' }}</strong><p v-if="auth.can('files:write')">可以调整搜索条件，或点击“上传新文件”添加资料。</p><p v-else>当前没有你可以访问的文件。</p></div>
       </div></NSpin>
       <div class="attachment-picker-footer"><span>已选择 {{ picked.length }} / {{ limit }}</span><NPagination v-if="fileTotal > 20" v-model:page="filePage" :item-count="fileTotal" :page-size="20" simple @update:page="loadFiles" /></div>

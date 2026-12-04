@@ -19,7 +19,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent
 SERVICES = ('api', 'web', 'memory-worker', 'agent-worker', 'rag-worker', 'evaluation-worker')
-URLS = {'api': 'http://127.0.0.1:18001/health/ready', 'web': 'http://127.0.0.1:15174'}
+URLS = {'api': 'http://127.0.0.1:18000/health/ready', 'web': 'http://127.0.0.1:15173'}
 
 
 class CommandError(Exception):
@@ -32,12 +32,12 @@ def command_owned(name, command, root):
     command = command.casefold().replace('/', '\\')
     root = str(root).casefold().replace('/', '\\')
     if name == 'web':
-        return root + '\\frontend\\node_modules\\vite\\bin\\vite.js' in command and '--port 15174' in command
+        return root + '\\frontend\\node_modules\\vite\\bin\\vite.js' in command and '--port 15173' in command
     marker = {'api': '-m uvicorn app.main:app', 'memory-worker': '-m app.workers.memory_worker',
               'agent-worker': '-m app.workers.agent_worker', 'rag-worker': '-m app.workers.rag_worker',
               'evaluation-worker': '-m app.workers.evaluation_worker'}.get(name)
     return bool(marker and root + '\\backend\\venv\\scripts\\python.exe' in command
-                and marker in command and (name != 'api' or '--port 18001' in command))
+                and marker in command and (name != 'api' or '--port 18000' in command))
 
 
 # 有界探测本项目本地端口；发现监听只报告占用，不主动停止未知服务。
@@ -328,8 +328,8 @@ class Workspace:
             return False
         if running:
             raise CommandError('部分应用进程仍在运行，请执行 python run.py restart。')
-        if any(port_open(port) for port in (18001, 15174)):
-            raise CommandError('18001 或 15174 被其他进程占用；请先核实，脚本不会结束未知进程。')
+        if any(port_open(port) for port in (18000, 15173)):
+            raise CommandError('18000 或 15173 被其他进程占用；请先核实，脚本不会结束未知进程。')
         self.npm('--version')
         docker = self.run(['docker', 'info', '--format', '{{.ServerVersion}}'], capture=True, timeout=15, check=False)
         if docker.returncode:

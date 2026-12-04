@@ -109,11 +109,11 @@ async function run() {
   const submittedRevision = savedDraft.revision()
   // 从附件草稿提取随任务提交的文件标识。
   const content = draft.value.trim(), attachmentIds = attachments.value.map(file => file.id)
-  const key = JSON.stringify([props.conversation.id, modelId.value, content, attachmentIds])
+  const key = JSON.stringify([props.conversation.id, modelId.value, content, attachmentIds,props.conversation.project_workspace_id,props.conversation.workspace_revision])
   if (pendingKey !== key || !pendingId) { pendingKey = key; pendingId = crypto.randomUUID() }
   sending.value = true; error.value = ''; follow = true
   try {
-    const created = await startTask(props.conversation.id, content, pendingId, attachmentIds)
+    const created = await startTask(props.conversation.id, content, pendingId, attachmentIds, undefined, props.conversation.workspace_revision ?? 0)
     if (!alive) return
     // 创建响应是持久任务凭据；历史暂时不可用时仍提供运行锁、进度和停止入口。
     submittedRun.value = created

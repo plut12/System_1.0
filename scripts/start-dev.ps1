@@ -36,17 +36,17 @@ try {
         & $venvPython -m app.bootstrap
         if ($LASTEXITCODE -ne 0) { throw '初始化失败' }
     } finally { Pop-Location }
-    foreach ($servicePort in @(18001, 15174)) {
+    foreach ($servicePort in @(18000, 15173)) {
         if (Get-NetTCPConnection -LocalPort $servicePort -State Listen -ErrorAction SilentlyContinue) {
             throw "端口 $servicePort 已被占用；请先确认现有进程，脚本不会停止其他服务。"
         }
     }
-    $api = Start-Process -FilePath $venvPython -ArgumentList @('-m','uvicorn','app.main:app','--host','127.0.0.1','--port','18001') -WorkingDirectory $backendPath -WindowStyle Hidden -RedirectStandardOutput (Join-Path $artifactPath 'api.stdout.log') -RedirectStandardError (Join-Path $artifactPath 'api.stderr.log') -PassThru
+    $api = Start-Process -FilePath $venvPython -ArgumentList @('-m','uvicorn','app.main:app','--host','127.0.0.1','--port','18000') -WorkingDirectory $backendPath -WindowStyle Hidden -RedirectStandardOutput (Join-Path $artifactPath 'api.stdout.log') -RedirectStandardError (Join-Path $artifactPath 'api.stderr.log') -PassThru
     $started += @{name='api';pid=$api.Id}
     ConvertTo-Json -InputObject @($started) | Set-Content -LiteralPath (Join-Path $artifactPath 'dev-processes.json') -Encoding UTF8
     $vitePath = Join-Path $workspaceRoot 'frontend\node_modules\vite\bin\vite.js'
     $viteArgument = '"' + $vitePath + '"'
-    $web = Start-Process -FilePath (Get-Command node).Source -ArgumentList @($viteArgument,'--host','127.0.0.1','--port','15174','--strictPort') -WorkingDirectory (Join-Path $workspaceRoot 'frontend') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $artifactPath 'web.stdout.log') -RedirectStandardError (Join-Path $artifactPath 'web.stderr.log') -PassThru
+    $web = Start-Process -FilePath (Get-Command node).Source -ArgumentList @($viteArgument,'--host','127.0.0.1','--port','15173','--strictPort') -WorkingDirectory (Join-Path $workspaceRoot 'frontend') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $artifactPath 'web.stdout.log') -RedirectStandardError (Join-Path $artifactPath 'web.stderr.log') -PassThru
     $started += @{name='web';pid=$web.Id}
     ConvertTo-Json -InputObject @($started) | Set-Content -LiteralPath (Join-Path $artifactPath 'dev-processes.json') -Encoding UTF8
     $worker = Start-Process -FilePath $venvPython -ArgumentList @('-m','app.workers.memory_worker') -WorkingDirectory $backendPath -WindowStyle Hidden -RedirectStandardOutput (Join-Path $artifactPath 'memory-worker.stdout.log') -RedirectStandardError (Join-Path $artifactPath 'memory-worker.stderr.log') -PassThru
@@ -64,14 +64,14 @@ try {
     $ready = $false
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         try {
-            $apiResponse = Invoke-WebRequest -Uri 'http://127.0.0.1:18001/health/ready' -UseBasicParsing -TimeoutSec 2
-            $webResponse = Invoke-WebRequest -Uri 'http://127.0.0.1:15174' -UseBasicParsing -TimeoutSec 2
+            $apiResponse = Invoke-WebRequest -Uri 'http://127.0.0.1:18000/health/ready' -UseBasicParsing -TimeoutSec 2
+            $webResponse = Invoke-WebRequest -Uri 'http://127.0.0.1:15173' -UseBasicParsing -TimeoutSec 2
             if ($apiResponse.StatusCode -eq 200 -and $webResponse.StatusCode -eq 200) { $ready = $true; break }
         } catch { Start-Sleep -Milliseconds 500 }
     }
     if (-not $ready) { throw '服务尚未就绪，请检查 artifacts 下的进程日志' }
-    Write-Output '工作台: http://127.0.0.1:15174'
-    Write-Output 'API 文档: http://127.0.0.1:18001/docs'
+    Write-Output '工作台: http://127.0.0.1:15173'
+    Write-Output 'API 文档: http://127.0.0.1:18000/docs'
     Write-Output '管理员账号 admin；密码请在本机 .env 的 BOOTSTRAP_ADMIN_PASSWORD 中查看。'
 } catch {
     if ($started.Count -gt 0) {

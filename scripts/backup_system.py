@@ -64,8 +64,8 @@ def local_database_url():
     from sqlalchemy.engine import make_url
     from app.core.config import get_settings
     url = make_url(get_settings().migration_database_url)
-    if url.host not in {'localhost', '127.0.0.1'} or url.port != 15433 or url.database != 'haigong':
-        raise ValueError('This tool supports only the project Compose database on localhost:15433/haigong')
+    if url.host not in {'localhost', '127.0.0.1'} or url.port != 15432 or url.database != 'haigong':
+        raise ValueError('This tool supports only the project Compose database on localhost:15432/haigong')
     return url
 
 
@@ -91,7 +91,7 @@ def backup(directory: Path) -> dict:
     # 备份需要应用停止写入；不得主动停止归属未经确认的进程。
     with socket.socket() as connection:
         connection.settimeout(.5)
-        api_active = connection.connect_ex(('127.0.0.1', 18001)) == 0
+        api_active = connection.connect_ex(('127.0.0.1', 18000)) == 0
     if api_active or any(cache.mget([f'hg:v1:{n}-worker:heartbeat' for n in ('agent', 'memory', 'rag', 'evaluation')])):
         raise RuntimeError('Stop application/API/workers and wait for heartbeat expiry before offline backup')
     engine = create_engine(local_database_url(), hide_parameters=True)

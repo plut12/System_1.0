@@ -13,6 +13,7 @@ from app.models.knowledge import KnowledgeDocument
 from app.services.knowledge_access import dependencies_allowed
 from app.integrations.models import ModelCallError
 from app.models.entities import FileAsset
+from app.models.workspaces import WorkspaceEntry
 from app.modules.agents import task_files
 from app.modules.rag.parsing import parse_document
 from app.services.authorization import effective_permissions
@@ -34,12 +35,18 @@ def readable_files(db, org, owner, ids, permissions, *, lock=False):
     return {f.id: f for f in db.scalars(query.execution_options(populate_existing=True))}
 
 
-def bind(db, ctx, ids):
+def bind(db, ctx, ids, entry_ids=None):
     if 'files:read' not in ctx.permissions:
         fail(403, 'ASK_FILE_FORBIDDEN', '读取附件需要文件读取权限')
     rows = readable_files(db, ctx.org_id, ctx.member.id, ids, ctx.permissions, lock=True)
     if len(rows) != len(ids):
         fail(404, 'ASK_FILE_UNAVAILABLE', '部分附件不可用，请重新选择')
+    if entry_ids:
+        links = dict(db.execute(select(WorkspaceEntry.file_id, WorkspaceEntry.id).where(
+            WorkspaceEntry.org_id == ctx.org_id, WorkspaceEntry.owner_id == ctx.member.id,
+            WorkspaceEntry.id.in_(entry_ids.values()), WorkspaceEntry.removed_at.is_(None))).all())
+        if links != entry_ids:
+            fail(409, 'WORKSPACE_ENTRY_CHANGED', '所选项目文件的目录引用已改变，请重新选择')
     result = []
     for ident in ids:
         file = rows[ident]
@@ -61,6 +68,7 @@ def bind(db, ctx, ids):
             except (MinioException, OSError, HTTPError, ModelCallError):
                 fail(409, 'ASK_FILE_UNAVAILABLE', '无法核对旧附件的版本，请重新选择原件')
         result.append({'id': str(file.id), 'name': file.name, 'sha256': file.sha256, 'size_bytes': file.size_bytes,
+                       **({'entry_id': str(entry_ids[ident])} if entry_ids and ident in entry_ids else {}),
                        'custodian': str(file.custodian_kb_id or ''), 'dependencies': deps})
     return result
 

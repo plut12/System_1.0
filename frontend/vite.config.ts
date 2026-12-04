@@ -5,7 +5,7 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig({
   plugins: [vue()],
   server: { proxy: {
-    '/api': { target: 'http://127.0.0.1:18001', timeout: 660000, proxyTimeout: 660000 },
-    '/health': 'http://127.0.0.1:18001',
+    '/api': { target: 'http://127.0.0.1:18000', timeout: 660000, proxyTimeout: 660000 },
+    '/health': 'http://127.0.0.1:18000',
   } },
 })

@@ -54,6 +54,8 @@ def failure_message(code):
         'TASK_DOCUMENT_CHANGED': '待审查或交付的文稿文件已改变或不可用，旧审查不能用于当前版本。',
         'TASK_FILE_PARSE_FAILED': '指定文件未能解析，已停止本次规划。请更换文件或移除该项后重新提交。',
         'TASK_ATTACHMENT_UNAVAILABLE': '附件已删除、不可访问或版本改变，请重新选择文件启动任务；已有产物和检查点保留。',
+        'TASK_FILE_UNAVAILABLE': '当前文件不在本任务可读取的范围内，请检查项目条目、文件状态与访问权限。',
+        'WORKSPACE_ARCHIVED': '任务启动时的项目工作空间已归档。恢复该空间后可重试。',
         'TASK_STEP_LIMIT': '本段执行预算已用完，已完成步骤和检索记录已保留。',
         'TASK_REVIEW_NOT_CONVERGED': '定向修改后仍未通过原验收要求，已停止重复修订。请查看检查缺口和保留的草稿。',
         'TASK_CLOSING_ACTION': '收尾阶段未能按已有证据完成交付，已停止重复检索或审阅；任务文件已保留。',
@@ -113,7 +115,46 @@ def complete_reviewed(db, run, job, state):
     return True
 
 
-def publish_completion(db, run, job, state, content, summary):
+def register_deliveries(db, run, state, selected_action=None):
+    """按已审阅版本和直接交付动作登记，章节检查点不会被批量当成成品。"""
+    from app.modules.agents import workspace_scope
+    if 'workspace' not in run.request:
+        return  # 旧运行沿用历史产物格式。
+    workspace = run.request.get('workspace')
+    checked = state.get('reviewed_file') or {}
+    if not checked and selected_action is None:
+        state['final_file_ids'] = []
+        return
+    query = select(TaskAction).where(TaskAction.org_id == run.org_id, TaskAction.owner_id == run.owner_id,
+        TaskAction.run_id == run.id, TaskAction.status == 'completed', TaskAction.kind == 'tool',
+        TaskAction.name.in_(['save_markdown', 'assemble_document', 'write_document_section', 'export_document']))
+    final = []
+    for action in db.scalars(query.order_by(TaskAction.position)):
+        meta = action.result.get('file') or {}
+        ident = str(action.id)
+        reviewed = ident == checked.get('file_id')
+        matching_export = (action.name == 'export_document' and checked.get('file_id') is not None
+                           and action.arguments.get('file_id') == checked['file_id']
+                           and action.result.get('source_sha256') == checked.get('sha256'))
+        if not (reviewed or matching_export or action.id == selected_action):
+            continue
+        file = db.get(FileAsset, action.id)
+        if (meta.get('id') != ident or not file or file.org_id != run.org_id or file.owner_id != run.owner_id
+                or file.status != 'ready' or file.sha256 != meta.get('sha256') or file.custodian_kb_id
+                or file.knowledge_dependencies != run.request.get('knowledge_dependencies', [])
+                or (reviewed and checked.get('sha256') != file.sha256)):
+            raise ModelCallError('TASK_DOCUMENT_CHANGED', '正式交付文件已改变，请重新生成')
+        workspace_scope.publish(db, run, workspace, file, f'task:{run.id}:{file.id}')
+        final.append(ident)
+    if checked and checked.get('file_id') not in final:
+        raise ModelCallError('TASK_DOCUMENT_CHANGED', '未找到当前任务已核验的正式文稿')
+    state['final_file_ids'] = final
+
+
+def publish_completion(db, run, job, state, content, summary, *, selected_action=None):
+    # 交付核对中的查询可能触发 autoflush。始终用独立副本一次写入最终 JSON。
+    state = copy.deepcopy(state)
+    register_deliveries(db, run, state, selected_action)
     state['final'] = content
     run.state, run.status, run.stage, run.finished_at = state, 'completed', 'completed', datetime.now(UTC)
     run.last_error_code = None
@@ -180,6 +221,8 @@ def require_queue_capacity(db, org_id, owner_id):
 
 # 锁定当前成员和会话后检查幂等签名、活动任务与权限版本，绑定附件并固定执行参数；任务、排队记录和对话消息在同一事务内创建。
 def create(db, ctx, conversation_id, body):
+    from app.modules.agents import task_files
+    from app.services.project_workspaces import snapshot_for_conversation
     ctx = fresh_actor(db, ctx, 'chat:use', shared=True)
     access.retire_revoked(db, ctx.org_id, ctx.member.id, ctx.member.execution_epoch)
     if not REQUIRED.issubset(ctx.permissions):
@@ -190,6 +233,8 @@ def create(db, ctx, conversation_id, body):
     selection = getattr(body, 'selection', None)
     if selection:
         attachment_digest += '\nselection=' + selection.model_dump_json(exclude_none=True)
+    if body.expected_workspace_revision is not None:
+        attachment_digest += f'\nworkspace_revision={body.expected_workspace_revision}'
     digest = hashlib.sha256((str(conversation_id) + '\n' + body.content + attachment_digest +
         (f'\npermission_revision={body.expected_permission_revision}' if body.expected_permission_revision is not None else '')).encode()).hexdigest()
     previous = db.scalar(select(TaskRun).where(TaskRun.org_id == ctx.org_id, TaskRun.owner_id == ctx.member.id,
@@ -197,12 +242,17 @@ def create(db, ctx, conversation_id, body):
     if previous:
         if previous.request_digest != digest:
             fail(409, 'TASK_REQUEST_CONFLICT', '相同请求编号不能提交不同任务')
+        try:
+            task_files.validate(db, previous, ctx.permissions, require_active=False)
+        except ModelCallError as exc:
+            fail(409, exc.code, exc.message)
         return previous
     conversation = db.scalar(select(Conversation).where(Conversation.id == conversation_id,
         Conversation.org_id == ctx.org_id, Conversation.owner_id == ctx.member.id,
-        Conversation.archived_at.is_(None)).with_for_update())
+        Conversation.archived_at.is_(None)))
     if not conversation:
         fail(404, 'TASK_CONVERSATION_NOT_FOUND', '普通问答会话不存在')
+    workspace = snapshot_for_conversation(db, conversation, body.expected_workspace_revision)
     expert = None
     selected = turn_capabilities.resolve(db, ctx, conversation, selection, body.content, body.attachment_ids) if selection else None
     if selected:
@@ -223,7 +273,6 @@ def create(db, ctx, conversation_id, body):
     model = db.get(ModelConfig, conversation.model_config_id) if conversation.model_config_id else None
     if not model or model.org_id != ctx.org_id or not model.is_enabled or model.model_type != 'chat':
         fail(409, 'MODEL_UNAVAILABLE', '请选择当前组织可用的对话模型')
-    from app.modules.agents import task_files
     # 提交时固定允许访问的文件集合，后台实际读取时仍会重新核对原件与权限。
     attachments = task_files.bind(db, ctx, body.attachment_ids)
     from app.services.conversation_memory import planning_history
@@ -241,6 +290,7 @@ def create(db, ctx, conversation_id, body):
         execution_epoch=ctx.member.execution_epoch,
         model_config_id=model.id, model_snapshot=model_stamp(model), request_digest=digest,
         client_request_id=body.client_request_id, request={'content': body.content, 'history': context, 'preferred_skill': preference,
+            'workspace': workspace,
             **({'attachments': attachments, 'require_attachment_reads': not expert} if attachments else {}), **({'_expert': expert} if expert else {})},
         state={'tasks': [], 'plan_version': 0, 'approved_version': None, 'observations': [],
                'grants': [], 'reviewed': False, 'artifacts': []})
@@ -282,7 +332,7 @@ def create(db, ctx, conversation_id, body):
     event(db, run, 'status', {'message': '已接收任务，准备规划', 'stage': 'planning'})
     if selected and selected['action'] == 'workspace':
         child = Conversation(org_id=ctx.org_id, owner_id=ctx.member.id, title=body.content[:80],
-            agent_key=selected['key'], model_config_id=model.id)
+            project_workspace_id=conversation.project_workspace_id, agent_key=selected['key'], model_config_id=model.id)
         db.add(child)
         db.flush()
         seed = Message(org_id=ctx.org_id, conversation_id=child.id, role='user', content=body.content,
@@ -778,6 +828,7 @@ def apply_action(job, action):
                 raise ModelCallError('TASK_REVIEW_REQUIRED', '最终正文必须与已通过独立检查的 candidate 一致；修改后需再次反思检查')
             if not action.content.strip():
                 raise ModelCallError('TASK_INVALID_ACTION', '最终交付内容不能为空')
+            register_deliveries(db, run, state)
             run.status, run.stage, run.finished_at = 'completed', 'completed', datetime.now(UTC)
             state['final'] = action.content
             conversation = db.get(Conversation, run.conversation_id)
@@ -807,7 +858,7 @@ def apply_action(job, action):
 # 动作开始前再做权限和审批复核，旧 Worker 不能执行新令牌下的动作。
 def start_action(job):
     with SessionFactory.begin() as db:
-        run, _, allowed = locked(db, job)
+        run, task, allowed = locked(db, job)
         row = db.get(TaskAction, UUID(run.state['pending_action_id']))
         if row.status not in {'pending', 'running'}:
             raise ModelCallError('TASK_ACTION_CHANGED', '动作状态已改变')
@@ -816,7 +867,6 @@ def start_action(job):
         row.authorization = execution_policy.authorize_task(db, run, row, allowed)
         if row.authorization['decision'] == 'ask':
             row.status = 'pending'
-            task = db.scalar(select(TaskJob).where(TaskJob.id == job['id']))
             run.state = {**run.state, 'pending': {'action_id': str(row.id), 'name': row.name,
                 'summary': row.arguments['summary'], 'arguments': {k:v for k,v in row.arguments.items() if not k.startswith('_')},
                 'reason': row.authorization['reason'], 'authorization': row.authorization}}
@@ -824,7 +874,23 @@ def start_action(job):
             task.status, task.lease_token, task.lease_until = 'waiting', None, None
             event(db, run, 'permission_required', {'message': '当前动作需要确认授权范围', 'reason': row.authorization['reason'], 'authorization': row.authorization})
             return None
-        if row.name in {'read_file', 'load_skill', 'read_package_resource', 'execute_skill'} or row.kind == 'delegate':
+        if row.name == 'read_file' and row.arguments.get('local_node_id') and not row.result.get('_local_input'):
+            from app.modules.agents.local_workspace_files import request_version
+            result = request_version(db, run, row.arguments)
+            if result['status'] != 'synced':
+                # Keep the approved action pending without holding a worker slot or a DB transaction.
+                if not row.result.get('_waiting_for_device'):
+                    row.result = {**row.result, '_waiting_for_device': True}
+                    event(db, run, 'status', {'message': '等待本地目录连接器提供所选文件，设备连接后继续'})
+                run.status, task.status = 'queued', 'queued'
+                task.available_at = db.scalar(select(func.clock_timestamp())) + timedelta(seconds=10)
+                task.attempts, task.lease_token, task.lease_until = 0, None, None
+                return None
+            # Keep the approved action arguments immutable; the resolved file is an execution checkpoint.
+            row.result = {**row.result, '_local_input': {'file_id': str(result['file_id']),
+                          '_workspace_entry_id': str(result['entry_id'])}}
+        private_listing = row.name == 'list_files' and (run.request.get('workspace') or {}).get('project_workspace_id')
+        if private_listing or row.name in {'read_file', 'load_skill', 'read_package_resource', 'execute_skill'} or row.kind == 'delegate':
             run.state = {**run.state, '_restricted_context': True}
         now = datetime.now(UTC)
         row.result = {**row.result, '_started_at': now.isoformat()}
@@ -853,12 +919,18 @@ def finish_action(job, ident, result, error=False):
                 state['_handoff_reads'] = [*state.get('_handoff_reads', []), str(ident)]
             if row.name == 'export_document':
                 state['_handoff_export'] = str(ident)
-        if row.kind == 'tool' and row.name == 'read_file' and row.arguments.get('offset', 0) == 0:
+        if row.kind == 'tool' and row.name == 'read_file' and row.arguments.get('file_id') and row.arguments.get('offset', 0) == 0:
             state['_attachments_prepared'] = list(dict.fromkeys([
                 *state.get('_attachments_prepared', []), str(row.arguments['file_id'])]))
         if row.kind == 'tool' and row.name == 'read_file' and not error:
+            digest = result.get('sha256') or result.get('content_sha256')
+            if result.get('entry_id') and digest:
+                evidence = {'entry_id': result['entry_id'], 'file_id': result['file_id'], 'sha256': digest}
+                sources = state.setdefault('_workspace_reads', [])
+                if evidence not in sources:
+                    sources.append(evidence)
             if result.get('content'):
-                state['_attachments_read'] = list(dict.fromkeys([*state.get('_attachments_read', []), str(row.arguments['file_id'])]))
+                state['_attachments_read'] = list(dict.fromkeys([*state.get('_attachments_read', []), str(result['file_id'])]))
             state['_has_material_evidence'] = bool(result.get('content') and result.get('sha256')) or state.get('_has_material_evidence', False)
         if row.kind == 'tool' and row.name == 'web_search':
             from app.modules.agents.loop_tools import record_search_health
@@ -924,7 +996,7 @@ def finish_action(job, ident, result, error=False):
         if not error and (row.name == selected.get('action') or (row.kind == 'delegate' and selected.get('action') == 'delegate')):
             for item in state['tasks']:
                 item['status'] = 'completed'
-            publish_completion(db, run, task, state, turn_capabilities.delivery(row, result), '所选能力已完成')
+            publish_completion(db, run, task, state, turn_capabilities.delivery(row, result), '所选能力已完成', selected_action=row.id)
             return run.status
         if complete_reviewed(db, run, task, state):
             return run.status
@@ -981,8 +1053,11 @@ def finish_error(job, code, details=None):
 
 # 显式重试保留已完成步骤与待执行动作，但重新检查模型、权限和预算上限。
 def retry(db, ctx, ident):
+    from app.modules.agents import workspace_scope
     ctx = fresh_actor(db, ctx, 'chat:use', shared=True)
     db.scalar(select(Membership).where(Membership.id == ctx.member.id).with_for_update())
+    previous = own(db, ctx.org_id, ctx.member.id, ident)
+    workspace_scope.active(db, previous.org_id, previous.owner_id, previous.request.get('workspace'), retry=True)
     run = own(db, ctx.org_id, ctx.member.id, ident, True)
     execution_policy.require_run(db, run, ctx.permissions)
     access.assert_epoch(db, ctx, run)

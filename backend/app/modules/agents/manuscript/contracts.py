@@ -13,6 +13,8 @@ KINDS = {'report': '报告', 'proposal': '方案', 'summary': '总结', 'speech'
 
 
 class ManuscriptRequest(ExtensionInput):
+    expected_workspace_revision: int | None = Field(default=None, ge=0, strict=True)
+    workspace_file_ids: list[UUID] = Field(default_factory=list, max_length=10)
     expected_permission_revision: int | None = Field(default=None, ge=0, strict=True)
     client_request_id: UUID
     model_config_id: UUID

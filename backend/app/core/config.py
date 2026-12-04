@@ -61,17 +61,17 @@ class Settings(BaseSettings):
     memory_retrieval_budget_seconds: float = Field(default=.8, ge=.05, le=3)
     memory_recent_turns: int = Field(default=10, ge=2, le=30)
     memory_summary_batch_tokens: int = Field(default=6000, ge=1000, le=16000)
-    allowed_origins: list[str] = ["http://127.0.0.1:15174"]
+    allowed_origins: list[str] = ["http://127.0.0.1:15173"]
     cookie_secure: bool = False
     redis_url: str
-    minio_endpoint: str = "127.0.0.1:19002"
+    minio_endpoint: str = "127.0.0.1:19000"
     minio_access_key: str
     minio_secret_key: str
     minio_root_user: str = ""
     minio_root_password: str = ""
     minio_bucket: str = "haigong-files"
     minio_secure: bool = False
-    milvus_uri: str = "http://127.0.0.1:19532"
+    milvus_uri: str = "http://127.0.0.1:19531"
     milvus_token: str = ""
     bootstrap_admin_username: str = ""
     bootstrap_admin_password: str = ""

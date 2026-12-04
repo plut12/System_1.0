@@ -1,6 +1,6 @@
 <!-- 协调工作台会话的消息历史、草稿、附件和模型选择，处理问答、规划与专家会话。 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NModal, NSpin, useDialog, useMessage } from 'naive-ui'
 import { FolderOpen, FileText, Pencil, Archive, ArrowUpRight, ArrowDown, ListChecks, Bot, PanelRightOpen } from 'lucide-vue-next'
@@ -19,7 +19,7 @@ import { useDocumentPreview } from '../composables/useDocumentPreview'
 import { startTask, cancelTask, type TaskRun } from '../api/tasks'
 import { useMemoryDraft } from '../stores/memory'
 import { api, ApiError, currentAuthGeneration, type Page } from '../api/client'
-import { permissionFields } from '../api/executionPermissions'
+import { permissionFields, waitForPermissionRead } from '../api/executionPermissions'
 import { streamConversation, type Attachment, type ChatMessage, type ChatMode, type ChatModel, type ChatSkill, type ComposerOptions, type MessageFeedback } from '../api/conversation'
 import { useAuth } from '../stores/auth'
 import type { KnowledgeBase } from '../api/rag'
@@ -28,6 +28,8 @@ import { useConversationActivity } from '../stores/conversationActivity'
 import { mergeChatStatus } from '../lib/execution'
 import { draftKey, draftGeneration, readConversationDraft, writeConversationDraft, pendingRequest, clearPendingRequest } from '../lib/conversationDrafts'
 import { textLength } from '../lib/textLength'
+
+import type { Workspace, WorkspaceChoice, WorkspaceHost } from '../api/workspaces'
 
 interface ConversationDetail extends Conversation { selected_model: ChatModel | null; selected_skill?: ChatSkill | null }
 const auth = useAuth(), chats = useConversations(), route = useRoute(), router = useRouter(), toast = useMessage(), dialog = useDialog()
@@ -39,13 +41,13 @@ function openCapabilities(filter?: 'expert' | 'skill') {
   pickerFilter.value = filter
   pickerOpen.value = true
 }
-function showConversationHistory() {
+function showConversationHistory(refresh: boolean | MouseEvent = true) {
   if (!detail.value?.agent_key || temporaryExpertTurn.value) return
   const saved = readConversationDraft(activeDraftKey)
   draft.value = saved.text
   attachments.value = [...saved.attachments]
   temporaryExpertTurn.value = true
-  void load(true, true)
+  if (refresh) void load(true, true)
 }
 function chooseCapability(choice: CapabilityChoice) {
   showConversationHistory()
@@ -79,6 +81,29 @@ const attachments = ref<Attachment[]>([]), uploading = ref(false), modelId = ref
 const readAttachments = ref<boolean>()
 watch(() => attachments.value.length, count => { if (!count) readAttachments.value = undefined }, { flush: 'sync' })
 const models = ref<ChatModel[]>([]), selectedSnapshot = ref<ChatModel | null>(null), detail = ref<ConversationDetail | null>(null)
+const draftWorkspace = ref<WorkspaceChoice>()
+const showFilesRequest = ref(0)
+function showSpaceFiles() {
+  closePreview()
+  showFilesRequest.value++
+}
+const workspaceChoice = computed<WorkspaceChoice | null>(() => route.params.id
+  ? (detail.value?.project_workspace_id ? { id: detail.value.project_workspace_id, name: detail.value.project_workspace_name || '工作空间' } : null)
+  : draftWorkspace.value || null)
+provide<WorkspaceHost>('project-workspace', {
+  selection: workspaceChoice, conversation: computed(() => detail.value), showFilesRequest: computed(() => showFilesRequest.value),
+  selectDraft: choice => { if (!route.params.id) draftWorkspace.value = choice || undefined },
+  rebind: async (choice, artifacts) => {
+    const current = detail.value
+    if (!current || current.id !== route.params.id) throw new Error('会话仍在加载')
+    const next = await api<Conversation>('/conversations/' + current.id + '/workspace', {
+      method: 'PATCH', body: JSON.stringify({ project_workspace_id: choice?.id ?? null,
+        expected_workspace_revision: current.workspace_revision ?? 0, artifact_ids: artifacts }),
+    })
+    if (detail.value?.id === current.id) Object.assign(detail.value, next)
+    void chats.load().catch(() => {})
+  },
+})
 const modelSaving = ref(false), optionsLoading = ref(false), optionsError = ref('')
 const skills = ref<ChatSkill[]>([]), selectedSkill = ref<ChatSkill | null>(null), skillSaving = ref(false)
 const chatMode = ref<ChatMode>('ask'), modeSaving = ref(false)
@@ -86,9 +111,9 @@ const knowledgeBases = ref<KnowledgeBase[]>([]), knowledgeIds = ref<string[]>([]
 let knowledgeRevision = 0
 /** 每次编辑时同步保存，以免路由切换先于草稿持久化。 */
 // 递增草稿修订，具备聊天权限时保存当前范围的文本与附件。
-watch([draft, attachments, turnChoice, readAttachments], () => {
+watch([draft, attachments, turnChoice, readAttachments, draftWorkspace], () => {
   draftRevision++
-  if (auth.can('chat:use')) writeConversationDraft(activeDraftKey, { text: draft.value, attachments: attachments.value, capability: turnChoice.value, readAttachments: readAttachments.value }, activeDraftGeneration)
+  if (auth.can('chat:use')) writeConversationDraft(activeDraftKey, { text: draft.value, attachments: attachments.value, capability: turnChoice.value, readAttachments: readAttachments.value, workspace: route.params.id ? undefined : draftWorkspace.value }, activeDraftGeneration)
 }, { deep: true, flush: 'sync' })
 // 将输入文本和附件与目标会话标识一并暂存，供路由切换后接管草稿。
 function handoffDraft(id: string) {
@@ -99,7 +124,7 @@ function handoffDraft(id: string) {
   activeDraftKey = ''
 }
 
-const agentLaunching = ref(false), pendingConversationDraft = ref<{ conversationId: string; text: string; attachments: Attachment[]; capability?: CapabilityChoice; readAttachments?: boolean } | null>(null)
+const agentLaunching = ref(false), pendingConversationDraft = ref<{ conversationId: string; text: string; attachments: Attachment[]; capability?: CapabilityChoice; readAttachments?: boolean; workspace?: WorkspaceChoice } | null>(null)
 let agentLaunchEpoch = 0
 const generating = ref(false), runId = ref<string | null>(null), elapsedMs = ref(0)
 const stopping = ref(false)
@@ -295,6 +320,7 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
   activeDraftGeneration = draftGeneration()
   const key = draftKey(auth.user?.org.id || '', auth.user?.membership_id || '', String(route.params.id || ''))
   const restored = pendingConversationDraft.value || readConversationDraft(key)
+  draftWorkspace.value = !route.params.id && 'workspace' in restored ? restored.workspace : undefined
   draft.value = restored.text
   turnChoice.value = restored.capability
   temporaryExpertTurn.value = !!restored.capability
@@ -308,13 +334,49 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
   selectedSkill.value = null; skillSaving.value = false; knowledgeIds.value = []; knowledgeSaving.value = false
   chatMode.value = !route.params.id && route.query.mode === 'plan' ? 'plan' : 'ask'; modeSaving.value = false
   modelTouched = false; modelId.value = route.params.id ? null : models.value.find(/** 选择服务端标记的默认模型，仅在外层允许默认选择时采用。 */ model => model.is_default)?.id || null
-  void load()
+  void load().then(locateSourceMessage)
 }, { immediate: true })
+watch(() => route.hash, () => { if (!loading.value && detail.value?.id === route.params.id) void locateSourceMessage() })
+async function locateSourceMessage() {
+  const messageId = route.hash?.match(/^#message-([\w-]+)$/)?.[1]
+  const path = route.fullPath
+  if (!messageId || !detail.value || error.value) return
+  if (detail.value.agent_key) showConversationHistory(false)
+  followOutput = false
+  cancelAnimationFrame(scrollFrame); scrollFrame = 0
+  while (!messages.value.some(row => row.id === messageId) && messages.value.length < total.value) {
+    const previousPage = messagePage.value
+    await load(false)
+    if (route.fullPath !== path || error.value || messagePage.value === previousPage) return
+  }
+  await nextTick()
+  if (route.fullPath !== path) return
+  const target = document.getElementById('message-' + messageId)
+  if (target) { target.focus({preventScroll:true}); target.scrollIntoView({block:'center'}) }
+  else toast.info('来源消息当前不可用')
+}
 function refreshFileAnswers() {
   if (route.params.id && !generating.value && messages.value.some(m => m.run?.file_sources)) void load(true)
 }
-onMounted(() => { window.addEventListener('focus', refreshFileAnswers); void loadOptions() })
-onUnmounted(() => window.removeEventListener('focus', refreshFileAnswers))
+function updateWorkspace(event: Event) {
+  const changed = (event as CustomEvent<Workspace>).detail
+  if (!changed || workspaceChoice.value?.id !== changed.id) return
+  if (detail.value) {
+    detail.value.project_workspace_name = changed.name
+    detail.value.project_workspace_archived = !!changed.archived_at
+  } else if (!route.params.id) {
+    draftWorkspace.value = changed.archived_at ? undefined : { id: changed.id, name: changed.name }
+  }
+}
+onMounted(() => {
+  window.addEventListener('focus', refreshFileAnswers)
+  window.addEventListener('project-workspaces-changed', updateWorkspace)
+  void loadOptions()
+})
+onUnmounted(() => {
+  window.removeEventListener('focus', refreshFileAnswers)
+  window.removeEventListener('project-workspaces-changed', updateWorkspace)
+})
 onUnmounted(cancelLocal)
 /** 清除等待耗时和恢复轮询，避免切换会话后旧计时器继续工作。 */
 function clearRunTimers() { if (elapsedTimer) clearInterval(elapsedTimer); if (pollTimer) clearTimeout(pollTimer) }
@@ -392,13 +454,16 @@ async function changeAgent(key: string | null, text = draft.value, selectedModel
   const source = route.fullPath, generation = generationEpoch, operation = ++agentLaunchEpoch
   // 复制待移交附件，避免后续修改影响原草稿。
   const handoff = { text, attachments: files.map(file => ({ ...file })) }
+  const sourceKey = activeDraftKey, space = workspaceChoice.value?.id
+  const signature = JSON.stringify(['agent', key, selectedModel, space, text, files.map(file => file.id)])
+  const request = pendingRequest(sourceKey, signature, crypto.randomUUID(), 'create')
   agentLaunching.value = true
   try {
     const conversation = await api<Conversation>('/conversations', { method: 'POST',
-      body: JSON.stringify({ title: '新会话', agent_key: key, model_config_id: selectedModel, chat_mode: 'ask' }) })
+      body: JSON.stringify({ title: '新会话', agent_key: key, model_config_id: selectedModel, chat_mode: 'ask', project_workspace_id: space, client_request_id: request }) })
     if (generation !== generationEpoch || route.fullPath !== source) return
-    await chats.load()
-    if (generation !== generationEpoch || route.fullPath !== source) return
+    clearPendingRequest(sourceKey, request, 'create')
+    void chats.load().catch(() => {})
     pendingConversationDraft.value = { conversationId: conversation.id, ...handoff }
     await router.push(`/chat/${conversation.id}`)
     if (route.params.id === conversation.id) toast.success(key ? '已进入专家会话，草稿和附件已保留' : '已移除专家，草稿和附件已带入普通问答；原会话保留')
@@ -471,6 +536,15 @@ async function changeSkill(value: string | null) {
   } catch (e) { if (epoch === loadId) toast.error((e as Error).message) }
   finally { if (epoch === loadId) skillSaving.value = false }
 }
+async function createFromHome(model: string | null, skill: string | null | undefined, mode: ChatMode, kb: string[]) {
+  const space = draftWorkspace.value?.id
+  const key = activeDraftKey
+  const signature = JSON.stringify(['conversation', model, skill, mode, kb, space])
+  const request = pendingRequest(key, signature, crypto.randomUUID(), 'create')
+  const conversation = await chats.create(model, skill, mode, kb, space, request)
+  clearPendingRequest(key, request, 'create')
+  return conversation
+}
 /** 根据用户选择，将附件随规划任务提交，或将原件关联到会话消息。 */
 async function save(onlyStore = false) {
   if (!onlyStore && detail.value?.agent_key && !turnChoice.value) { openCapabilities(); return }
@@ -489,12 +563,15 @@ async function save(onlyStore = false) {
   let submittedRevision = draftRevision
   const content = draft.value.trim(), attachmentIds = attachments.value.map(/** 仅提取稳定 ID 作为提交或选择值，不把显示名称当作关联键。 */ file => file.id)
   const originalPath = route.fullPath, chosenModel = modelId.value, authGeneration = currentAuthGeneration()
+  let workspaceRevision = detail.value?.workspace_revision ?? 0
+  const workspaceId = workspaceChoice.value?.id
   try {
     let id = route.params.id as string | undefined
     if (!id) {
-      const created = await chats.create(chosenModel, selectedSkill.value?.id, chatMode.value, [...knowledgeIds.value])
+      const created = await createFromHome(chosenModel, selectedSkill.value?.id, chatMode.value, [...knowledgeIds.value])
       if (operation !== generationEpoch || route.fullPath !== originalPath || currentAuthGeneration() !== authGeneration) return
       id = created.id
+      workspaceRevision = created.workspace_revision ?? 0
       const unchanged = draftRevision === submittedRevision
       handoffDraft(id)
       await router.push(`/chat/${id}`)
@@ -505,8 +582,8 @@ async function save(onlyStore = false) {
       sending.value = true
     }
     const key = activeDraftKey
-    const requestId = pendingRequest(key, JSON.stringify([content, attachmentIds]), crypto.randomUUID(), 'note')
-    await api(`/conversations/${id}/messages`, { method: 'POST', body: JSON.stringify({ content, attachment_ids: attachmentIds, client_request_id: requestId }) })
+    const requestId = pendingRequest(key, JSON.stringify([content, attachmentIds, workspaceRevision, workspaceId]), crypto.randomUUID(), 'note')
+    await api(`/conversations/${id}/messages`, { method: 'POST', body: JSON.stringify({ content, attachment_ids: attachmentIds, client_request_id: requestId, expected_workspace_revision: workspaceRevision }) })
     if (operation !== generationEpoch || currentAuthGeneration() !== authGeneration) return
     clearPendingRequest(key, requestId, 'note')
     if (draftRevision === submittedRevision) { draft.value = ''; attachments.value = [] }
@@ -538,23 +615,25 @@ async function sendPlanned(userMessageId?: string) {
   let id = route.params.id as string | undefined
   try {
     if (!id) {
-      const created = await chats.create(model, skill?.id, chosen ? chatMode.value : 'plan', [...knowledgeIds.value]); id = created.id
-      if (scope !== route.fullPath) return
+      const created = await createFromHome(model, skill?.id, chosen ? chatMode.value : 'plan', [...knowledgeIds.value]); id = created.id
+      if (scope !== route.fullPath || authGeneration !== currentAuthGeneration()) return
       const unchanged = draftRevision === submittedRevision
       handoffDraft(id)
       await router.push(`/chat/${id}`); await load()
+      if (route.params.id !== id || authGeneration !== currentAuthGeneration()) return
       // 草稿跟随新会话迁移后修订号会变化；若等待建会话时已有编辑，用无效修订号保护新内容。
       submittedRevision = unchanged ? draftRevision : -1
       operation = generationEpoch; sending.value = true
+      await waitForPermissionRead(id)
     }
-    if (route.params.id !== id || authGeneration !== currentAuthGeneration()) return
+    if (route.params.id !== id || operation !== generationEpoch || authGeneration !== currentAuthGeneration()) return
     // 不确定是否已创建时，用户再次提交相同请求必须恢复同一后台任务。
     // 权限字段与 startTask 同步读取；待保存的权限仍由 permissionFields 阻止提交。
-    const key = JSON.stringify([id, content, fileIds, model, skill?.id || null, skill?.version || null, chosen?.selection, permissionFields(id)])
+    const key = JSON.stringify([id, content, fileIds, model, skill?.id || null, skill?.version || null, chosen?.selection, detail.value?.workspace_revision, workspaceChoice.value?.id, permissionFields(id)])
     const localKey = authGeneration + '/' + key
     const requestId = pendingRequest(activeDraftKey, key, pendingPlans.get(localKey) || crypto.randomUUID())
     pendingPlans.set(localKey, requestId)
-    const created = await startTask(id, content, requestId, fileIds, chosen?.selection)
+    const created = await startTask(id, content, requestId, fileIds, chosen?.selection, detail.value?.workspace_revision ?? 0)
     if (operation !== generationEpoch || route.params.id !== id || authGeneration !== currentAuthGeneration()) return
     pendingPlans.delete(localKey)
     clearPendingRequest(activeDraftKey, requestId)
@@ -588,8 +667,11 @@ async function send(userMessageId?: string) {
   const originalDraft = draft.value
   let submittedRevision = draftRevision
   const content = draft.value.trim(), chosenModel = modelId.value, originalPath = route.fullPath
+  const authGeneration = currentAuthGeneration()
   const submittedFiles = userMessageId ? [] : [...attachments.value]
   const fileIds = submittedFiles.map(file => file.id)
+  const sourceEntries = Object.fromEntries(submittedFiles.flatMap(file =>
+    file.workspace_source_id === workspaceChoice.value?.id && file.workspace_entry_id ? [[file.id,file.workspace_entry_id]] : []))
   let clearedRevision: number | undefined
   const chosenSkill = selectedSkill.value
   const chosenKnowledge = [...knowledgeIds.value]
@@ -604,29 +686,32 @@ async function send(userMessageId?: string) {
   let id = route.params.id as string | undefined
   try {
     if (!id) {
-      const created = await chats.create(chosenModel, chosenSkill?.id, chosenMode, chosenKnowledge); id = created.id
-      if (route.fullPath !== originalPath) return
+      const created = await createFromHome(chosenModel, chosenSkill?.id, chosenMode, chosenKnowledge); id = created.id
+      if (route.fullPath !== originalPath || authGeneration !== currentAuthGeneration()) return
       const unchanged = draftRevision === submittedRevision
       handoffDraft(id)
       await router.push(`/chat/${id}`)
       await load()
+      if (route.params.id !== id || authGeneration !== currentAuthGeneration()) return
       submittedRevision = unchanged ? draftRevision : -1
       epoch = ++generationEpoch
       sending.value = true
+      await waitForPermissionRead(id)
     }
-    if (route.params.id !== id) return
+    if (route.params.id !== id || epoch !== generationEpoch || authGeneration !== currentAuthGeneration()) return
     runController = new AbortController(); generating.value = true
     const controller = runController, began = Date.now()
     elapsedMs.value = 0; followOutput = true
     elapsedTimer = setInterval(/** 周期更新显示用日期或等待时长，不把计时器经过时间当作模型实际生成进度。 */ () => { elapsedMs.value = Date.now() - began }, 250)
-    const signature = JSON.stringify(['ask', id, content, fileIds, chosenModel, chosenSkill?.id, chosenSkill?.version, explicit, chosenKnowledge, permissionFields(id)])
+    const signature = JSON.stringify(['ask', id, content, fileIds, sourceEntries, userMessageId, chosenModel, chosenSkill?.id, chosenSkill?.version, explicit, chosenKnowledge, detail.value?.workspace_revision, workspaceChoice.value?.id, permissionFields(id)])
     const requestKey = currentAuthGeneration() + '/' + signature
-    const requestId = explicit ? pendingRequest(activeDraftKey, signature, pendingPlans.get(requestKey) || crypto.randomUUID()) : crypto.randomUUID()
-    if (explicit) pendingPlans.set(requestKey, requestId)
-    await streamConversation(id, { client_request_id: requestId, chat_mode: chosenMode, skill_id: chosenSkill?.id || null, skill_version: chosenSkill?.version, selection: explicit,
+    const requestId = pendingRequest(activeDraftKey, signature, pendingPlans.get(requestKey) || crypto.randomUUID())
+    pendingPlans.set(requestKey, requestId)
+    await streamConversation(id, { client_request_id: requestId, expected_workspace_revision: detail.value?.workspace_revision ?? 0, chat_mode: chosenMode, skill_id: chosenSkill?.id || null, skill_version: chosenSkill?.version, selection: explicit,
+      ...(Object.keys(sourceEntries).length ? {attachment_entry_ids:sourceEntries} : {}),
       ...(userMessageId ? { user_message_id: userMessageId } : { content, attachment_ids: fileIds }) }, controller.signal, /** 按生成代次接收真实 SSE，分别处理开始、上下文、增量和终态，过期流不写入新会话。 */ event => {
       if (epoch !== generationEpoch) return
-      if (explicit && (event.type === 'started' || event.type === 'accepted')) {
+      if (event.type === 'started' || event.type === 'accepted') {
         clearPendingRequest(activeDraftKey, requestId)
         pendingPlans.delete(requestKey)
       }
@@ -723,15 +808,15 @@ function archive() {
     <AgentConversationView v-if="detail?.agent_key && !temporaryExpertTurn" :key="detail.id" :conversation="detail" :launching="agentLaunching" :initial-draft="pendingConversationDraft?.conversationId === detail.id ? pendingConversationDraft.text : ''" :initial-attachments="pendingConversationDraft?.conversationId === detail.id ? pendingConversationDraft.attachments : []" @agent-change="changeAgent" />
     <template v-else>
     <Teleport defer to="#conversation-header-slot">
-      <div v-if="route.params.id" class="conversation-header"><div><h2 :title="active?.title">{{ active?.title || '我的会话' }}</h2><span>个人会话，仅自己可见</span></div><div class="row-actions"><button v-if="previewDocuments.length || previewAvailable.length" type="button" class="icon-button" aria-label="打开文档预览" title="打开文档预览" @click="previewOpen = true"><PanelRightOpen :size="17" /></button><ConversationMemoryPanel :conversation-id="String(route.params.id)" :busy="busy" /><button class="icon-button" :disabled="busy" aria-label="重命名会话" title="重命名" @click="openRename"><Pencil :size="17" /></button><button class="icon-button" :disabled="busy" aria-label="归档会话" title="归档" @click="archive"><Archive :size="17" /></button></div></div>
+      <div v-if="route.params.id" class="conversation-header"><div><h2 :title="active?.title">{{ active?.title || '我的会话' }}</h2><span>个人会话，仅自己可见</span></div><div class="row-actions"><button v-if="workspaceChoice && auth.can('files:read')" type="button" class="icon-button" aria-label="打开空间文件与产物" title="空间文件与产物" @click="showSpaceFiles"><FolderOpen :size="17"/></button><button v-if="previewDocuments.length || previewAvailable.length" type="button" class="icon-button" aria-label="打开文档预览" title="打开文档预览" @click="previewOpen = true"><PanelRightOpen :size="17" /></button><ConversationMemoryPanel :conversation-id="String(route.params.id)" :busy="busy" /><button class="icon-button" :disabled="busy" aria-label="重命名会话" title="重命名" @click="openRename"><Pencil :size="17" /></button><button class="icon-button" :disabled="busy" aria-label="归档会话" title="归档" @click="archive"><Archive :size="17" /></button></div></div>
     </Teleport>
     <div class="conversation-main" :class="{ 'chat-start': empty }" :inert="previewOpen && previewModal">
-    <div v-if="!route.params.id" class="chat-landing"><ConversationWelcome :can-chat="auth.can('chat:use')" :can-use-agents="auth.can('agents:use')" @focus="focusComposer" /></div>
+    <div v-if="!route.params.id" class="chat-landing"><ConversationWelcome animate-entrance :can-chat="auth.can('chat:use')" :can-use-agents="auth.can('agents:use')" @focus="focusComposer" /></div>
     <template v-else>
-      <NSpin class="conversation-content" :show="loading"><div ref="viewportEl" class="message-list" :class="{ 'empty-message-list': empty }" @scroll="trackScroll"><div class="message-thread"><div v-if="error" class="inline-error">{{ error }} <NButton text @click="load(true, true)">重试</NButton></div><ConversationWelcome v-else-if="!messages.length && !fallbackPlan && !loading" class="conversation-empty" :can-chat="auth.can('chat:use')" :can-use-agents="auth.can('agents:use')" @focus="focusComposer" /><ConversationMessage v-for="item in messages" :key="item.id" :conversation-id="String(route.params.id)" :message="item" :handoff-enabled="handoffEnabled" :academic-handoff-enabled="academicHandoffEnabled" :can-reuse-files="(chatMode === 'plan' || askFilesEnabled) && auth.can('files:read')" :reuse-files-label="chatMode === 'ask' ? '用这些附件提问' : undefined" @refresh-sources="load(true)" @reuse-files="reusePlanFiles" :busy="busy" :elapsed-ms="generating && item.id === runId ? elapsedMs : undefined" :active-file-id="previewOpen ? previewKey : undefined" :can-stop="item.status === 'streaming' && !item.run?.task_run_id && item.id === runningMessage?.id" :stopping="stopping" @stop="stopGeneration" :can-regenerate="!item.run?.file_unavailable && !item.run?.knowledge_unavailable && !item.run?.task_run_id && !!modelId && (item.role === 'user' ? item.id === lastUser?.id && !lastAssistant : item.id === lastAssistant?.id)" @handoff="/* 将用户选定的消息与目标传给证据移交面板。 */ (id, target) => { handoffMessage = id; handoffTarget = target }" @regenerate="send" @remember="remember" @feedback-change="updateFeedback" @task-changed="taskChanged" @preview-file="previewFile" @rendered="scrollAnswer" /><div v-if="fallbackPlan" class="message assistant"><TaskRunCard :run-id="fallbackPlan.id" :active-file-id="previewOpen ? previewKey : undefined" @changed="taskChanged" @preview="previewFile" /><MarkdownReply v-if="fallbackPlan.state.final" :content="fallbackPlan.state.final" @rendered="scrollAnswer" /></div><NButton v-if="messages.length < total" :disabled="busy" :loading="loading" @click="load(false)">继续加载（{{ messages.length }}/{{ total }}）</NButton><div ref="listEl" /></div></div><button v-if="showLatest" type="button" class="jump-to-latest" aria-label="回到最新消息" title="回到最新消息" @click="jumpToLatest"><ArrowDown :size="18" /></button></NSpin>
+      <NSpin class="conversation-content" :show="loading"><div ref="viewportEl" class="message-list" :class="{ 'empty-message-list': empty }" @scroll="trackScroll"><div class="message-thread"><div v-if="error" class="inline-error">{{ error }} <NButton text @click="load(true, true)">重试</NButton></div><ConversationWelcome v-else-if="!messages.length && !fallbackPlan && !loading" class="conversation-empty" :can-chat="auth.can('chat:use')" :can-use-agents="auth.can('agents:use')" @focus="focusComposer" /><ConversationMessage v-for="item in messages" :key="item.id" :id="'message-' + item.id" tabindex="-1" :conversation-id="String(route.params.id)" :message="item" :handoff-enabled="handoffEnabled" :academic-handoff-enabled="academicHandoffEnabled" :can-reuse-files="(chatMode === 'plan' || askFilesEnabled) && auth.can('files:read')" :reuse-files-label="chatMode === 'ask' ? '用这些附件提问' : undefined" @refresh-sources="load(true)" @reuse-files="reusePlanFiles" :busy="busy" :elapsed-ms="generating && item.id === runId ? elapsedMs : undefined" :active-file-id="previewOpen ? previewKey : undefined" :can-stop="item.status === 'streaming' && !item.run?.task_run_id && item.id === runningMessage?.id" :stopping="stopping" @stop="stopGeneration" :can-regenerate="!item.run?.file_unavailable && !item.run?.knowledge_unavailable && !item.run?.task_run_id && !!modelId && (item.role === 'user' ? item.id === lastUser?.id && !lastAssistant : item.id === lastAssistant?.id)" @handoff="/* 将用户选定的消息与目标传给证据移交面板。 */ (id, target) => { handoffMessage = id; handoffTarget = target }" @regenerate="send" @remember="remember" @feedback-change="updateFeedback" @task-changed="taskChanged" @preview-file="previewFile" @rendered="scrollAnswer" /><div v-if="fallbackPlan" class="message assistant"><TaskRunCard :run-id="fallbackPlan.id" :active-file-id="previewOpen ? previewKey : undefined" @changed="taskChanged" @preview="previewFile" /><MarkdownReply v-if="fallbackPlan.state.final" :content="fallbackPlan.state.final" @rendered="scrollAnswer" /></div><NButton v-if="messages.length < total" :disabled="busy" :loading="loading" @click="load(false)">继续加载（{{ messages.length }}/{{ total }}）</NButton><div ref="listEl" /></div></div><button v-if="showLatest" type="button" class="jump-to-latest" aria-label="回到最新消息" title="回到最新消息" @click="jumpToLatest"><ArrowDown :size="18" /></button></NSpin>
     </template>
     <section v-if="empty && prompts.length" class="chat-suggestions" aria-label="为你推荐"><p>为你推荐</p><button v-for="prompt in prompts" :key="prompt.title" type="button" @click="choosePrompt(prompt)"><component :is="prompt.icon" :size="15" /><span>{{ prompt.title }}</span><span>{{ prompt.text }}</span><ArrowUpRight :size="13" /></button></section>
-    <ConversationComposer v-model:read-attachments="readAttachments" turn-picker :turn-label="turnChoice?.label" @turn-picker="openCapabilities" :ask-files-enabled="askFilesEnabled" :allow-draft-while-busy="!loading && !agentLaunching" :conversation-id="detail?.id" v-if="auth.can('chat:use')" ref="composer" v-model:draft="draft" v-model:attachments="attachments" :scope-key="route.fullPath" :model-id="modelId" :models="composerModels" :skills="skills" :selected-skill="turnChoice ? null : selectedSkill" :mode="chatMode" :knowledge="knowledgeBases" :knowledge-ids="knowledgeIds" :apply-knowledge="applyKnowledge" @knowledge-change="changeKnowledge" :busy="busy" :generating="generating || !!runningMessage || !!activeFallbackPlan" :model-saving="modelSaving" :options-loading="optionsLoading" :options-error="optionsError" :unavailable-model="unavailableModel" @agent-change="changeAgent" @skill-change="chooseSkillThisTurn" @mode-change="changeMode" @model-change="changeModel" @refresh-models="loadOptions" @upload-state="uploading = $event" @save="save()" @save-only="save(true)" :stopping="stopping" @stop="stopGeneration">
+    <ConversationComposer :landing="empty" v-model:read-attachments="readAttachments" turn-picker :turn-label="turnChoice?.label" @turn-picker="openCapabilities" :ask-files-enabled="askFilesEnabled" :allow-draft-while-busy="!loading && !agentLaunching" :conversation-id="detail?.id" v-if="auth.can('chat:use')" ref="composer" v-model:draft="draft" v-model:attachments="attachments" :scope-key="route.fullPath" :model-id="modelId" :models="composerModels" :skills="skills" :selected-skill="turnChoice ? null : selectedSkill" :mode="chatMode" :knowledge="knowledgeBases" :knowledge-ids="knowledgeIds" :apply-knowledge="applyKnowledge" @knowledge-change="changeKnowledge" :busy="busy" :generating="generating || !!runningMessage || !!activeFallbackPlan" :model-saving="modelSaving" :options-loading="optionsLoading" :options-error="optionsError" :unavailable-model="unavailableModel" @agent-change="changeAgent" @skill-change="chooseSkillThisTurn" @mode-change="changeMode" @model-change="changeModel" @refresh-models="loadOptions" @upload-state="uploading = $event" @save="save()" @save-only="save(true)" :stopping="stopping" @stop="stopGeneration">
       <template #turn-selection>
         <div v-if="turnChoice" class="turn-selection">
           <strong>{{ turnChoice.label }}</strong> · 仅本条
@@ -756,7 +841,7 @@ function archive() {
     </ConversationComposer>
     <div v-else class="workspace-readonly">当前角色可从侧栏进入获授权的功能。</div>
     </div>
-    <DocumentPreviewPanel v-if="previewOpen" :key="String(route.params.id)" :documents="previewDocuments" :available-documents="previewAvailable" @add="addDocument" @close-tab="closeDocument" :active-key="previewKey" :expanded="previewExpanded" @select="previewKey = $event" @close="closePreview" @expand="previewExpanded = $event" @modal="previewModal = $event" />
+    <DocumentPreviewPanel v-if="previewOpen" :key="String(route.params.id)" :documents="previewDocuments" :available-documents="previewAvailable" @add="addDocument" @close-tab="closeDocument" :active-key="previewKey" :expanded="previewExpanded" @select="previewKey = $event" @close="closePreview" @expand="previewExpanded = $event" @modal="previewModal = $event"><template #workspace-files><button v-if="workspaceChoice && auth.can('files:read')" type="button" class="icon-button" aria-label="查看空间文件与产物" title="空间文件与产物" @click="showSpaceFiles"><FolderOpen :size="17"/></button></template></DocumentPreviewPanel>
     <NModal v-model:show="renameOpen" preset="dialog" title="重命名会话" positive-text="保存" negative-text="取消" @positive-click="rename" @negative-click="renameOpen = false"><NInput v-model:value="renameTitle" placeholder="会话标题" :maxlength="120" /></NModal>
     </template>
   </div>

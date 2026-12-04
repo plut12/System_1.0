@@ -15,6 +15,7 @@ import type { TaskRun } from '../api/tasks'
 import RagSources from './RagSources.vue'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import ArtifactCard from './ArtifactCard.vue'
+import WorkspaceLinkButton from './WorkspaceLinkButton.vue'
 import { chatExecutionSteps, chatStatusLabel, executionState } from '../lib/execution'
 
 const props = defineProps<{ conversationId: string; handoffEnabled?: boolean; academicHandoffEnabled?: boolean; canReuseFiles?: boolean; reuseFilesLabel?: string; message: ChatMessage; canRegenerate: boolean; busy: boolean; elapsedMs?: number; activeFileId?: string; canStop?: boolean; stopping?: boolean; taskTitle?: string }>()
@@ -102,12 +103,14 @@ async function locateFile(n: number) {
         <div v-if="message.status !== 'streaming'" class="answer-metrics"><Clock3 :size="12" /><span v-if="message.run?.latency_ms !== undefined">总用时 {{ seconds(message.run.latency_ms) }}</span><span v-if="message.run?.diagnostics?.generation_ms !== undefined">模型生成 {{ seconds(message.run.diagnostics.generation_ms) }}</span><span>{{ message.run?.model_label || message.run?.model_name }}</span><span v-if="message.run?.permission_snapshot">{{ permissionLabel(message.run.permission_snapshot) }}</span><time :datetime="message.created_at">{{ formatTime(message.created_at) }}</time></div>
         </div>
       </template>
-      <template v-else><p v-if="message.content" class="user-message-text">{{ message.content }}</p><div v-if="message.attachments?.length" class="message-attachments"><button v-for="file in message.attachments" :key="file.id" type="button" class="message-attachment" :disabled="file.status !== 'ready' || !auth.can('files:read')" :aria-label="`下载附件 ${file.name}`" @click="downloadFile(file)"><FileText :size="21" /><span><strong>{{ file.name }}</strong><small>{{ file.status === 'ready' ? formatBytes(file.size_bytes) : '附件当前不可用' }}</small></span><Download :size="15" /></button></div><time class="user-message-time" :datetime="message.created_at">{{ formatTime(message.created_at) }}</time><button v-if="canRegenerate && !message.attachments?.length" type="button" class="answer-prompt" :disabled="busy" @click="emit('regenerate', message.id)"><Waves :size="14" />生成回答</button><button v-if="message.content && auth.can('memory:manage_self')" type="button" class="memory-message-action" :disabled="busy" aria-label="记住这条消息" @click="emit('remember', message)"><Brain :size="13" />记住</button></template>
+      <template v-else><p v-if="message.content" class="user-message-text">{{ message.content }}</p><div v-if="message.attachments?.length" class="message-attachments"><div v-for="file in message.attachments" :key="file.id" class="workspace-message-attachment"><button type="button" class="message-attachment" :disabled="file.status !== 'ready' || !auth.can('files:read')" :aria-label="`下载附件 ${file.name}`" @click="downloadFile(file)"><FileText :size="21" /><span><strong>{{ file.name }}</strong><small>{{ file.status === 'ready' ? formatBytes(file.size_bytes) : '附件当前不可用' }}</small></span><Download :size="15" /></button><WorkspaceLinkButton :file="file"/></div></div><time class="user-message-time" :datetime="message.created_at">{{ formatTime(message.created_at) }}</time><button v-if="canRegenerate && !message.attachments?.length" type="button" class="answer-prompt" :disabled="busy" @click="emit('regenerate', message.id)"><Waves :size="14" />生成回答</button><button v-if="message.content && auth.can('memory:manage_self')" type="button" class="memory-message-action" :disabled="busy" aria-label="记住这条消息" @click="emit('remember', message)"><Brain :size="13" />记住</button></template>
     </div>
   </article>
 </template>
 
 <style scoped>
+.workspace-message-attachment { display:flex; align-items:center; gap:4px; max-width:100% }
+.workspace-message-attachment .message-attachment { min-width:0 }
 .ask-file-range { display: block; color: var(--text-muted); }
 .ask-file-sources blockquote { white-space: pre-wrap; overflow-wrap: anywhere; }
 .assistant-attachments{margin-top:18px}.assistant-attachment{display:flex;align-items:stretch;max-width:100%;min-width:0;gap:4px}.assistant-attachment>.message-attachment{flex:1;min-width:0}.assistant-attachment>.icon-button{flex-shrink:0;align-self:center}

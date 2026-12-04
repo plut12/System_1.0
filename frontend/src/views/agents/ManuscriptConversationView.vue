@@ -26,8 +26,8 @@ const agent = ref<AgentDefinition | null>(null), options = ref<ManuscriptOptions
 const draft = ref(props.initialDraft || ''), attachments = ref<Attachment[]>([...(props.initialAttachments || [])]), loading = ref(true), sending = ref(false), error = ref(''), settingsOpen = ref(false)
 const savedDraft = useConversationDraft(props.conversation.id, draft, attachments)
 // 存在附件时说明当前文稿专家的读取限制及可行操作。
-const attachmentNotice = computed(() => attachments.value.length
-  ? '当前文稿专家暂不读取附件。请移除附件后运行，或切换到支持附件的专家。草稿和文件会保留。' : '')
+const attachmentNotice = computed(() => attachments.value.some(file => !file.workspace_source_id || file.workspace_source_id !== props.conversation.project_workspace_id)
+  ? '当前文稿专家支持从绑定的工作空间选取参考材料。请移除附件后从空间文件重新引用，或切换到支持附件的专家。' : '')
 const academicTarget = ref('')
 const stopping = ref(false)
 const modelId = ref<string | null>(props.conversation.model_config_id), optionsLoading = ref(false), modelSaving = ref(false)
@@ -156,13 +156,14 @@ async function runAgent() {
   sending.value = true; error.value = ''; follow = true
   const submittedRevision = savedDraft.revision()
   const body: ManuscriptBrief = { ...config.value, title: config.value.title.trim() || draft.value.trim().split('\n')[0].slice(0, 80),
-    requirements: draft.value.trim(), model_config_id: modelId.value, conversation_id: props.conversation.id }
+    requirements: draft.value.trim(), model_config_id: modelId.value, conversation_id: props.conversation.id,
+    expected_workspace_revision: props.conversation.workspace_revision ?? 0, ...(attachments.value.length ? {workspace_file_ids: attachments.value.map(f=>f.id)} : {}) }
   const key = JSON.stringify(body)
   if (key !== pendingKey || !pendingId) { pendingKey = key; pendingId = crypto.randomUUID() }
   try {
     const run = await generateManuscript({ ...body, client_request_id: pendingId })
     if (!alive) return
-    pendingKey = ''; pendingId = ''; savedDraft.consume(submittedRevision, false); config.value.title = body.title
+    pendingKey = ''; pendingId = ''; savedDraft.consume(submittedRevision); config.value.title = body.title
     update(run); total.value++; void useConversationActivity().refresh(); void subscribe(run); await chats.load(); void scroll()
   } catch (e) { if (alive) error.value = (e as Error).message }
   finally { if (alive) sending.value = false }
@@ -194,7 +195,8 @@ async function restart(run: ManuscriptRun) {
   const body: ManuscriptBrief = { title: brief.title || run.title, requirements: brief.requirements,
       kind: brief.kind || 'report', audience: brief.audience || '相关工作负责人', tone: brief.tone || 'formal',
       target_length: brief.target_length || 1800, reference_text: brief.reference_text || '',
-      model_config_id: modelId.value, conversation_id: props.conversation.id }
+      expected_workspace_revision: props.conversation.workspace_revision ?? 0,
+      workspace_file_ids: brief.workspace_file_ids, model_config_id: modelId.value, conversation_id: props.conversation.id }
     const key = JSON.stringify(body)
     if (key !== pendingKey || !pendingId) { pendingKey = key; pendingId = crypto.randomUUID() }
     const current = await generateManuscript({ ...body, client_request_id: pendingId })
@@ -257,6 +259,6 @@ onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并�
     <p v-if="error" role="alert" class="agent-error">{{ error }} <NButton text @click="error = ''; refreshModels()">刷新配置</NButton></p>
     <p v-if="attachmentNotice" role="status" class="agent-error">{{ attachmentNotice }} <button v-if="academicTarget" type="button" :disabled="busy" @click="changeAgent(academicTarget)">改用学术写作并带入文件</button></p>
     <ConversationComposer :allow-draft-while-busy="!loading && !launching" :conversation-id="conversation.id" v-model:draft="draft" v-model:attachments="attachments" :agent="{ name: displayName, key: conversation.agent_key || undefined }" agent-files :scope-key="conversation.id" :model-id="modelId" :models="models" :busy="busy || loading" :generating="!!active" :model-saving="modelSaving" :options-loading="optionsLoading" :options-error="''" :unavailable-model="unavailable" @agent-change="changeAgent" @agent-remove="changeAgent(null)" @save="runAgent" :stopping="stopping" @stop="stop" @model-change="changeModel" @refresh-models="refreshModels" @agent-settings="settingsOpen = true" />
-    <NModal v-model:show="settingsOpen" preset="card" title="文稿写作设置" class="agent-settings-modal" :style="{ width: '620px', maxWidth: 'calc(100vw - 32px)' }"><NForm label-placement="top"><NFormItem label="文稿标题"><NInput v-model:value="config.title" :disabled="busy" placeholder="留空时使用首次问题作为标题" :maxlength="120" :input-props="{ 'aria-label': '文稿标题' }" /></NFormItem><div class="agent-field-pair"><NFormItem label="文稿类型"><NSelect v-model:value="config.kind" :disabled="busy" :options="options?.kinds || []" /></NFormItem><NFormItem label="表达风格"><NSelect v-model:value="config.tone" :disabled="busy" :options="[{value:'formal',label:'正式严谨'},{value:'concise',label:'简洁直接'},{value:'accessible',label:'通俗易读'}]" /></NFormItem></div><div class="agent-field-pair"><NFormItem label="目标读者"><NInput v-model:value="config.audience" :disabled="busy" :maxlength="200" /></NFormItem><NFormItem label="期望字数"><NInputNumber v-model:value="config.target_length" :disabled="busy" :min="300" :max="6000" :step="100" /></NFormItem></div><NFormItem label="参考材料"><NInput v-model:value="config.reference_text" :disabled="busy" type="textarea" :maxlength="12000" :autosize="{ minRows: 4, maxRows: 10 }" placeholder="粘贴事实、数据和原始材料，供文稿写作使用。" :input-props="{ 'aria-label': '参考材料' }" /></NFormItem><p class="agent-detail-footnote">本会话后续运行会接续上一轮已完成文稿修订；当前使用文本材料。</p><NButton type="primary" @click="settingsOpen = false">完成</NButton></NForm></NModal>
+    <NModal v-model:show="settingsOpen" preset="card" title="文稿写作设置" class="agent-settings-modal" :style="{ width: '620px', maxWidth: 'calc(100vw - 32px)' }"><NForm label-placement="top"><NFormItem label="文稿标题"><NInput v-model:value="config.title" :disabled="busy" placeholder="留空时使用首次问题作为标题" :maxlength="120" :input-props="{ 'aria-label': '文稿标题' }" /></NFormItem><div class="agent-field-pair"><NFormItem label="文稿类型"><NSelect v-model:value="config.kind" :disabled="busy" :options="options?.kinds || []" /></NFormItem><NFormItem label="表达风格"><NSelect v-model:value="config.tone" :disabled="busy" :options="[{value:'formal',label:'正式严谨'},{value:'concise',label:'简洁直接'},{value:'accessible',label:'通俗易读'}]" /></NFormItem></div><div class="agent-field-pair"><NFormItem label="目标读者"><NInput v-model:value="config.audience" :disabled="busy" :maxlength="200" /></NFormItem><NFormItem label="期望字数"><NInputNumber v-model:value="config.target_length" :disabled="busy" :min="300" :max="6000" :step="100" /></NFormItem></div><NFormItem label="参考材料"><NInput v-model:value="config.reference_text" :disabled="busy" type="textarea" :maxlength="12000" :autosize="{ minRows: 4, maxRows: 10 }" placeholder="粘贴事实、数据和原始材料，供文稿写作使用。" :input-props="{ 'aria-label': '参考材料' }" /></NFormItem><p class="agent-detail-footnote">可以从输入栏的工作空间引用项目文件，摘录和输入的参考正文合计最多 12,000 字符。</p><NButton type="primary" @click="settingsOpen = false">完成</NButton></NForm></NModal>
   </section>
 </template>

@@ -23,7 +23,7 @@ export const agentEvents = (id: string, afterSequence = 0, signal?: AbortSignal)
 
 export interface ManuscriptBrief {
   model_config_id: string; title: string; requirements: string; kind: string; audience: string
-  tone: string; target_length: number; reference_text: string
+  tone: string; target_length: number; reference_text: string; workspace_file_ids?: string[]; expected_workspace_revision?: number
   conversation_id?: string | null
 }
 export interface ManuscriptOptions {

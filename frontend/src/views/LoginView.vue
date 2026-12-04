@@ -1,10 +1,12 @@
 <!-- 收集登录凭据并调用身份服务，在验证成功后进入工作台。 -->
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { gsap } from 'gsap'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NForm, NFormItem, useMessage, type InputInst } from 'naive-ui'
 import { Waves, ArrowRight, Eye, EyeOff, ShieldCheck } from 'lucide-vue-next'
 import { loginDestination } from '../router'
+import { useEntranceMotion } from '../composables/useEntranceMotion'
 import { useAuth } from '../stores/auth'
 const username = ref(''), password = ref(''), loading = ref(false)
 const auth = useAuth(), route = useRoute(), router = useRouter(), toast = useMessage()
@@ -12,6 +14,16 @@ const attempted = ref(false), passwordVisible = ref(false)
 const usernameInput = ref<InputInst>(), passwordInput = ref<InputInst>()
 const usernameMissing = computed(() => attempted.value && !username.value.trim())
 const passwordMissing = computed(() => attempted.value && !password.value)
+const loginPage = useTemplateRef<HTMLElement>('loginPage')
+useEntranceMotion(loginPage, () => {
+  const intro = gsap.timeline({ defaults: { ease: 'power2.out' } })
+  intro.from('.ocean-line', {
+    scaleX: 0.2, transformOrigin: 'left center', duration: 0.32, clearProps: 'transform,transformOrigin',
+  }, 0)
+  intro.from('.login-heading h1, .login-card h2', {
+    y: 5, opacity: 0.7, duration: 0.28, stagger: 0.04, clearProps: 'transform,opacity',
+  }, 0)
+})
 /** 防止重复提交地执行登录，成功后按已验证路由目标跳转，失败保留安全提示。 */
 async function submit() {
   if (loading.value) return
@@ -32,7 +44,7 @@ async function submit() {
 }
 </script>
 <template>
-  <div class="login-page"><div class="login-intro"><div class="brand"><span class="brand-mark"><Waves :size="25" /></span>海工工作台</div><div class="login-heading"><span class="ocean-line" /><h1>让知识汇聚，<br />让工作向前。</h1><p>连接项目资料与团队协作，<br />为下一步智能化工作，准备一个清晰的起点。</p><span class="login-note"><ShieldCheck :size="17" /> 团队私有空间 · 按角色授权</span></div><div class="ocean-art" aria-hidden="true"><div /><div /><div /></div><span class="login-footer">海工智能工作台 / 0.1</span></div><div class="login-form-area"><section class="login-card"><h2>登录工作空间</h2><p>使用管理员为你分配的团队账号</p>
+  <div ref="loginPage" class="login-page"><div class="login-intro"><div class="brand"><span class="brand-mark"><Waves :size="25" /></span>海工工作台</div><div class="login-heading"><span class="ocean-line" /><h1>让知识汇聚，<br />让工作向前。</h1><p>连接项目资料与团队协作，<br />为下一步智能化工作，准备一个清晰的起点。</p><span class="login-note"><ShieldCheck :size="17" /> 团队私有空间 · 按角色授权</span></div><div class="ocean-art" aria-hidden="true"><div /><div /><div /></div><span class="login-footer">海工智能工作台 / 0.1</span></div><div class="login-form-area"><section class="login-card"><h2>登录工作空间</h2><p>使用管理员为你分配的团队账号</p>
       <NForm novalidate @submit.prevent="submit">
         <NFormItem label="账号" required :label-props="{ for: 'login-username' }" :validation-status="usernameMissing ? 'error' : undefined">
           <NInput ref="usernameInput" v-model:value="username" placeholder="请输入账号" size="large"

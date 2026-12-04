@@ -1,6 +1,6 @@
 <!-- 构建工作台导航、会话侧栏和主内容布局，处理移动端菜单与账号操作。 -->
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NDrawer, NDrawerContent, useMessage } from 'naive-ui'
 import { Waves, Plus, PanelsTopLeft, FolderOpen, BookOpen, Bot, Menu, PanelLeftClose, PanelLeftOpen, SquarePen } from 'lucide-vue-next'
@@ -11,15 +11,22 @@ import ChangePasswordDialog from './ChangePasswordDialog.vue'
 import { useAuth } from '../stores/auth'
 import { useConversations } from '../stores/conversations'
 import { useConversationActivity } from '../stores/conversationActivity'
+import { useSidebarHistory } from '../stores/sidebarHistory'
 
 const route = useRoute(), router = useRouter(), auth = useAuth(), chats = useConversations(), toast = useMessage()
 const mobileOpen = ref(false), collapsed = ref(false)
 const activity = useConversationActivity()
+const history = useSidebarHistory()
+watch(() => auth.user && auth.can('chat:use') ? `${auth.user.org.id}:${auth.user.membership_id}:${auth.viewEpoch}` : '',
+  scope => history.configure(scope), { immediate: true })
+watch(() => chats.items, () => { void history.refresh() })
+onMounted(() => window.addEventListener('project-workspaces-changed', history.refresh))
+onBeforeUnmount(() => { window.removeEventListener('project-workspaces-changed', history.refresh); history.configure('') })
 // 依据组织、成员、聊天权限和会话列表更新活动跟踪。
-watch([() => auth.user?.org.id, () => auth.user?.membership_id, () => auth.can('chat:use'), () => chats.items.map(item => item.id).join('|'), () => route.params.id], () => {
+watch([() => auth.user?.org.id, () => auth.user?.membership_id, () => auth.can('chat:use'), () => chats.items.map(item => item.id).join('|'), () => history.visibleChatIds.join('|'), () => route.params.id], () => {
   activity.configure(auth.user ? `${auth.user.org.id}:${auth.user.membership_id}` : '', auth.can('chat:use'))
   // 只订阅当前列表中出现的会话。
-  activity.setIds(chats.items.map(item => item.id))
+  activity.setIds([...chats.items.map(item => item.id), ...history.visibleChatIds])
   activity.setCurrent(typeof route.params.id === 'string' ? route.params.id : '')
 }, { immediate: true })
 onMounted(activity.start)
@@ -68,7 +75,6 @@ onMounted(/** 组件挂载后初始化导航和账号布局数据，异步失败
         <RouterLink v-for="nav in primary" :key="nav.path" :to="nav.path" class="nav-item" :class="{ active: route.path === nav.path }"><component :is="nav.icon" :size="18" /><span>{{ nav.title }}</span><span v-if="nav.soon" class="soon-dot" /></RouterLink>
       </nav>
       <div v-if="auth.can('chat:use')" class="history-section">
-        <span class="sidebar-caption history-activity-caption">历史会话<span v-if="activity.summary" class="history-activity-count" :title="activity.summary" :aria-label="activity.summary" aria-live="polite">{{ activity.unreadCount ? `${activity.unreadCount} 未查看` : `${activity.runningCount} 处理中` }}</span></span>
         <ConversationHistory />
       </div>
       <div class="sidebar-bottom">
@@ -93,7 +99,6 @@ onMounted(/** 组件挂载后初始化导航和账号布局数据，异步失败
   </div>
 </template>
 <style>
-.sidebar-caption.history-activity-caption{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .history-activity-count{color:var(--accent);font-size:10px;letter-spacing:0;font-variant-numeric:tabular-nums}
 .activity-navigation-trigger{position:relative}.activity-navigation-dot{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:#16845d;box-shadow:0 0 0 2px var(--surface)}.activity-navigation-dot.running{background:var(--accent)}.activity-navigation-dot.failed{background:#c03e43}.activity-navigation-dot.waiting{background:#996313}.activity-navigation-dot.cancelled{background:var(--text-muted)}
 </style>

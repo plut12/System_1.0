@@ -17,7 +17,7 @@ foreach ($record in $records) {
     $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($record.pid)" -ErrorAction SilentlyContinue
     if (-not $process) { continue }
     # 防止 PID 复用导致停止其他程序，只匹配本项目开发命令。
-    $isOurs = ($record.name -eq 'api' -and $process.CommandLine -like ('*' + $venvPython + '*-m uvicorn*18001*')) -or ($record.name -eq 'web' -and $process.CommandLine -like ('*' + $workspaceRoot + '*vite.js*15174*')) -or ($record.name -eq 'memory-worker' -and $process.CommandLine -like ('*' + $venvPython + '*-m app.workers.memory_worker*')) -or ($record.name -eq 'agent-worker' -and $process.CommandLine -like ('*' + $venvPython + '*-m app.workers.agent_worker*'))
+    $isOurs = ($record.name -eq 'api' -and $process.CommandLine -like ('*' + $venvPython + '*-m uvicorn*18000*')) -or ($record.name -eq 'web' -and $process.CommandLine -like ('*' + $workspaceRoot + '*vite.js*15173*')) -or ($record.name -eq 'memory-worker' -and $process.CommandLine -like ('*' + $venvPython + '*-m app.workers.memory_worker*')) -or ($record.name -eq 'agent-worker' -and $process.CommandLine -like ('*' + $venvPython + '*-m app.workers.agent_worker*'))
     $isOurs = $isOurs -or ($record.name -eq 'rag-worker' -and $process.CommandLine -like ('*' + $venvPython + '*-m app.workers.rag_worker*'))
     $isOurs = $isOurs -or ($record.name -eq 'evaluation-worker' -and $process.CommandLine -like ('*' + $venvPython + '*-m app.workers.evaluation_worker*'))
     if (-not $isOurs) { Write-Output "跳过无法确认归属的进程 $($record.pid)"; continue }

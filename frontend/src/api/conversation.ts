@@ -19,6 +19,9 @@ export interface ChatModel {
   id: string; name: string; model_name: string; provider: 'ollama' | 'api'; is_default: boolean; is_available: boolean
 }
 export interface Attachment {
+  workspace_source_id?: string
+  workspace_entry_id?: string
+  workspace_source_name?: string
   id: string; name: string; size_bytes: number; status: string
 }
 export interface ComposerOptions {
@@ -56,7 +59,7 @@ export type ChatEvent = { type: 'started'; run_id: string; user_message: ChatMes
   | { type: 'error'; code: string; message: string }
 
 /** 提交新问题或重生成请求，有界拆分 SSE 并分发实际事件，连接提前结束视为未完成而非成功。 */
-export async function streamConversation(id: string, body: { client_request_id: string; content?: string; attachment_ids?: string[]; user_message_id?: string; skill_id?: string | null; skill_version?: number; chat_mode?: ChatMode; selection?: import('./turnCapabilities').TurnSelection },
+export async function streamConversation(id: string, body: { attachment_entry_ids?: Record<string,string>; expected_workspace_revision?: number; client_request_id: string; content?: string; attachment_ids?: string[]; user_message_id?: string; skill_id?: string | null; skill_version?: number; chat_mode?: ChatMode; selection?: import('./turnCapabilities').TurnSelection },
   signal: AbortSignal, onEvent: (event: ChatEvent) => void): Promise<void> {
   const response = await authorizedFetch(`/conversations/${id}/runs`, { method: 'POST', body: JSON.stringify({ ...body, ...permissionFields(id) }), signal })
   if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) throw new Error('对话服务未返回有效响应流')

@@ -631,6 +631,8 @@ def create_run(db, ctx, ident, body) -> AgentRun:
     request_values = body.model_dump(mode='json')
     if body.expected_permission_revision is None:
         request_values.pop('expected_permission_revision', None)
+    if body.expected_workspace_revision is None:
+        request_values.pop('expected_workspace_revision', None)
     request_digest = digest({"project_id": str(ident), **request_values})
     previous = db.scalar(
         select(AgentRun).where(
@@ -764,13 +766,14 @@ def create_run(db, ctx, ident, body) -> AgentRun:
         ],
     }
     from app.services import execution_policy
+    from app.services.project_workspaces import snapshot_for_conversation
     permission_conversation = db.get(Conversation, project.conversation_id) if project.conversation_id else None
-    if permission_conversation:
-        db.refresh(permission_conversation, with_for_update=True)
+    workspace = snapshot_for_conversation(db, permission_conversation, body.expected_workspace_revision) if permission_conversation else None
     # 将用户看到的会话权限修订与本次写作绑定；执行器会用该快照和届时有效的权限共同判断动作。
     permission_snapshot = execution_policy.resolve_run_policy(db, ctx, permission_conversation, body.expected_permission_revision)
     row = AgentRun(
         permission_snapshot=permission_snapshot,
+        workspace_snapshot=workspace,
         org_id=ctx.org_id,
         owner_id=ctx.member.id,
         project_id=project.id,

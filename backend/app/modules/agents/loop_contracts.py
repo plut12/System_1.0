@@ -36,6 +36,7 @@ class Strict(BaseModel):
 
 class TaskCreate(Strict):
     selection: TurnSelection | None = None
+    expected_workspace_revision: int | None = Field(default=None, ge=0, strict=True)
     expected_permission_revision: int | None = Field(default=None, ge=0, strict=True)
     client_request_id: UUID
     content: str = Field(min_length=1, max_length=20000)

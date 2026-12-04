@@ -6,10 +6,15 @@ import { ChevronDown, ShieldCheck } from 'lucide-vue-next'
 import { currentAuthGeneration } from '../api/client'
 import { loadPermission, rememberPermission, permissionPending, savePermission, type PermissionState } from '../api/executionPermissions'
 import { useAuth } from '../stores/auth'
-const props = defineProps<{ conversationId?: string; busy: boolean }>()
-const emit = defineEmits<{ blocked: [value: boolean] }>()
+const props = defineProps<{ conversationId?: string; busy: boolean; show: boolean }>()
+const emit = defineEmits<{ blocked: [value: boolean]; 'update:show': [value: boolean] }>()
 const auth = useAuth(), state = ref<PermissionState>(), loading = ref(false), saving = ref(false), error = ref('')
-const confirm = ref(false), acknowledged = ref(false), popover = ref(false)
+const confirm = ref(false), acknowledged = ref(false)
+const trigger = ref<HTMLButtonElement>()
+function close() {
+  emit('update:show', false)
+  trigger.value?.focus()
+}
 let epoch = 0
 // 从服务端权限模式判断是否处于完整访问状态。
 const full = computed(() => state.value?.permission_mode === 'full_access')
@@ -36,7 +41,7 @@ async function apply(value: boolean) {
   try {
     const next = await savePermission(id, state.value, value)
     if (operation !== epoch || generation !== currentAuthGeneration()) return
-    state.value = next; rememberPermission(id, next); permissionPending(id, false); confirm.value = false; popover.value = false
+    state.value = next; rememberPermission(id, next); permissionPending(id, false); confirm.value = false; close()
   } catch (e) {
     if (operation === epoch) { error.value = (e as Error).message; confirm.value = false }
   } finally { if (operation === epoch) { saving.value = false; emit('blocked', !!error.value) } }
@@ -54,9 +59,9 @@ watch(() => props.busy, (value, old) => { if (old && !value) void load() })
 onUnmounted(() => { epoch++ })
 </script>
 <template>
-  <NPopover v-model:show="popover" trigger="click" placement="top-start" :show-arrow="false">
-    <template #trigger><button type="button" class="permission-mode" :class="{ full }" :disabled="busy || loading || saving" :aria-label="`执行权限：${label}`" aria-haspopup="dialog" :aria-expanded="popover"><ShieldCheck :size="15" /><span>{{ loading ? '读取权限…' : saving ? '保存中…' : label }}</span><ChevronDown :size="12" /></button></template>
-    <div class="permission-panel" role="dialog" aria-label="执行权限设置">
+  <NPopover :show="show" trigger="click" placement="top-start" :show-arrow="false" @update:show="emit('update:show', $event)">
+    <template #trigger><span class="composer-context-anchor"><button ref="trigger" type="button" class="permission-mode" :class="{ full }" :disabled="busy || loading || saving" :aria-label="`执行权限：${label}`" aria-haspopup="dialog" :aria-expanded="show" @keydown.esc.stop.prevent="close"><ShieldCheck :size="15" /><span>{{ loading ? '读取权限…' : saving ? '保存中…' : label }}</span><ChevronDown :size="12" /></button></span></template>
+    <div v-if="show" class="permission-panel" role="dialog" aria-label="执行权限设置" @keydown.esc.stop.prevent="close">
       <strong>{{ label }}</strong>
       <p>{{ full ? '自动执行当前账号授权范围内更多操作；不会获得其他用户或课题组的资料。组织要求确认的操作仍会询问。' : '自动完成当前任务内已授权的常规操作；公开联网等操作会按范围请求确认。' }}</p>
       <p>设置仅对新运行生效，旧任务重试沿用原权限。</p>

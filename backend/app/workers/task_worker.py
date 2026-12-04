@@ -111,6 +111,9 @@ async def execute(job, *, yield_at=None):
             # 从检查点恢复时先在事务内确认动作仍可执行；需要用户审批时退出本轮，不占用执行槽。
             if await asyncio.to_thread(runs.start_action, job) is None:
                 return
+            if action['arguments'].get('local_node_id') and not action['arguments'].get('file_id'):
+                snapshot = await asyncio.to_thread(runs.snapshot, job)
+                action = snapshot['pending']
             try:
                 with execution_step('action_execution'):
                     result = await loop_tools.execute(job, snapshot, action)

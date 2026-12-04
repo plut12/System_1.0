@@ -8,7 +8,7 @@ from anyio import from_thread
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.api.deps import CTX, DB, require
 from app.core.errors import fail
@@ -33,8 +33,10 @@ from app.models.knowledge import KnowledgeBase
 from app.services.authorization import fresh_actor
 from app.services import conversation_activity
 from app.services import execution_policy
+from app.services import conversation_workspaces, project_workspaces
+from app.models.workspaces import ProjectWorkspace
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Literal
+from typing import Annotated, Literal
 
 router = APIRouter(prefix="/conversations", tags=["会话"])
 
@@ -57,11 +59,26 @@ def own_conversation(db, ctx, conversation_id):
 
 
 # 返回会话选择与时间等公开元数据，不包含模型密钥或消息正文。
-def conversation_dict(item):
+def conversation_dict(item, workspace=None):
     return {"id": item.id, "title": item.title, "created_at": item.created_at, "updated_at": item.updated_at,
             "model_config_id": item.model_config_id, 'agent_key': item.agent_key, 'skill_id': item.skill_id,
             'chat_mode': item.chat_mode, 'knowledge_base_ids': item.knowledge_base_ids,
-            'permission_mode': item.permission_mode, 'permission_revision': item.permission_revision}
+            'permission_mode': item.permission_mode, 'permission_revision': item.permission_revision,
+            'project_workspace_id': item.project_workspace_id, 'workspace_revision': item.workspace_revision,
+            'project_workspace_name': workspace.name if workspace else None,
+            'project_workspace_archived': bool(workspace and workspace.archived_at)}
+
+
+class WorkspaceBindingIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    project_workspace_id: UUID | None
+    expected_workspace_revision: int = Field(ge=0, strict=True)
+    artifact_ids: list[UUID] = Field(default_factory=list, max_length=100)
+
+
+def conversation_with_workspace(db, item):
+    space = db.get(ProjectWorkspace, item.project_workspace_id) if item.project_workspace_id else None
+    return conversation_dict(item, space)
 
 
 class PermissionModeIn(BaseModel):
@@ -216,12 +233,29 @@ def enhance_prompt(body: PromptEnhanceIn, request: Request, db: DB, ctx: CTX):
 # 历史只包含已提交用户消息的个人会话；空草稿与仅系统提示的会话不进入分页和总数。
 @router.get("")
 def list_conversations(db: DB, ctx: CTX, page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=100),
-                       q: str = Query('', max_length=200), archived: bool = Query(False)):
+                       q: str = Query('', max_length=200), archived: bool = Query(False),
+                       project_workspace_id: UUID | None = None, ungrouped: bool = False,
+                       standalone: Annotated[bool, Query(description='仅返回未归入当前可用空间的会话')] = False,
+                       offset: Annotated[int | None, Query(ge=0, le=2**63-1, description='首条记录的偏移量，指定时优先于 page')] = None):
     require(ctx, "chat:use")
     has_user_message = select(Message.id).where(Message.org_id == Conversation.org_id,
         Message.conversation_id == Conversation.id, Message.role == 'user').exists()
     query = select(Conversation).where(Conversation.org_id == ctx.org_id,
         Conversation.owner_id == ctx.member.id)
+    if sum((project_workspace_id is not None, ungrouped, standalone)) > 1:
+        fail(422, 'WORKSPACE_FILTER', '一次只能选择一种工作空间筛选条件')
+    if project_workspace_id:
+        space = db.get(ProjectWorkspace, project_workspace_id)
+        if not space or space.owner_id != ctx.member.id or space.org_id != ctx.org_id:
+            fail(404, 'WORKSPACE_NOT_FOUND', '工作空间不存在')
+        query = query.where(Conversation.project_workspace_id == project_workspace_id)
+    elif ungrouped:
+        query = query.where(Conversation.project_workspace_id.is_(None))
+    elif standalone:
+        # 已归档的空间不在侧栏文件夹中，其历史会话仍可从「任务」进入。
+        in_active_space = project_workspaces.scoped(ctx.org_id, ctx.member.id).where(
+            ProjectWorkspace.id == Conversation.project_workspace_id, ProjectWorkspace.archived_at.is_(None)).exists()
+        query = query.where(~in_active_space)
     if archived:
         query = query.where(Conversation.archived_at.is_not(None))
     else:
@@ -229,8 +263,13 @@ def list_conversations(db: DB, ctx: CTX, page: int = Query(1, ge=1), page_size: 
     if q.strip():
         query = query.where(Conversation.title.icontains(q.strip(), autoescape=True))
     count = db.scalar(select(func.count()).select_from(query.subquery()))
-    items = db.scalars(query.order_by(Conversation.updated_at.desc(), Conversation.id.desc()).offset((page - 1) * page_size).limit(page_size))
-    return {"items": [conversation_dict(item) for item in items], "total": count, "page": page, "page_size": page_size}
+    start = offset if offset is not None else (page - 1) * page_size
+    items = db.scalars(query.order_by(Conversation.updated_at.desc(), Conversation.id.desc()).offset(start).limit(page_size)).all()
+    ids = {item.project_workspace_id for item in items if item.project_workspace_id}
+    spaces = {space.id: space for space in db.scalars(select(ProjectWorkspace).where(
+        ProjectWorkspace.org_id == ctx.org_id, ProjectWorkspace.owner_id == ctx.member.id, ProjectWorkspace.id.in_(ids)))} if ids else {}
+    return {"items": [conversation_dict(item, spaces.get(item.project_workspace_id)) for item in items],
+            "total": count, "page": page, "page_size": page_size}
 
 
 # 批量读取侧栏运行状态；静态路径先于/{conversation_id}注册，避免被UUID路径捕获。
@@ -244,6 +283,19 @@ def conversation_activities(db: DB, ctx: CTX, ids: list[UUID] = Query(default=[]
 @router.post("", status_code=201)
 def create_conversation(body: ConversationCreate, request: Request, db: DB, ctx: CTX):
     require(ctx, "chat:use")
+    digest = None
+    if body.client_request_id:
+        payload = body.model_dump(mode='json', exclude_unset=True, exclude={'client_request_id'})
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        key = f'conversation:{ctx.member.id}:{body.client_request_id}'
+        db.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))'), {'key': key})
+        previous = db.scalar(select(Conversation).where(Conversation.org_id == ctx.org_id,
+            Conversation.owner_id == ctx.member.id, Conversation.create_request_id == body.client_request_id))
+        if previous:
+            if previous.create_request_digest != digest or previous.archived_at:
+                fail(409, 'CONVERSATION_REQUEST_CONFLICT', '创建请求已用于其他参数或已归档的会话')
+            return conversation_with_workspace(db, previous)
+    space = project_workspaces.lock_space(db, ctx.org_id, ctx.member.id, body.project_workspace_id, active=True) if body.project_workspace_id else None
     if body.agent_key:
         require(ctx, 'agents:use')
         from app.services import definition_catalog as definitions
@@ -260,11 +312,15 @@ def create_conversation(body: ConversationCreate, request: Request, db: DB, ctx:
         knowledge.selected(db, knowledge_scope(ctx), body.knowledge_base_ids)
     item = Conversation(org_id=ctx.org_id, owner_id=ctx.member.id, title=body.title, model_config_id=model_id,
                         agent_key=body.agent_key, skill_id=body.skill_id, chat_mode=body.chat_mode,
-                        knowledge_base_ids=[str(ident) for ident in body.knowledge_base_ids])
+                        knowledge_base_ids=[str(ident) for ident in body.knowledge_base_ids],
+                        project_workspace_id=body.project_workspace_id, create_request_id=body.client_request_id,
+                        create_request_digest=digest)
+    if space:
+        space.last_used_at = datetime.now(UTC)
     db.add(item)
     db.flush()
     audit(db, ctx, request, "conversation.create", "conversation", item.id)
-    return conversation_dict(item)
+    return conversation_dict(item, space)
 
 
 # 返回本人会话及当前模型、技能选择，失效选择会带出不可用状态。
@@ -279,12 +335,30 @@ def get_conversation(conversation_id: UUID, db: DB, ctx: CTX):
             Message.role == 'user').order_by(Message.created_at, Message.id).limit(1))
         if first and first.get('workspace_request'):
             origin = first.get('source_conversation_id')
-    return {**conversation_dict(item), "selected_model": model_option(selected) if selected else None,
+    return {**conversation_with_workspace(db, item), "selected_model": model_option(selected) if selected else None,
             'selected_skill': chat_skills.selection(db, ctx, item.skill_id),
             **({'source_conversation_id': origin} if origin else {})}
 
 
-# 锁定会话后切换 Ask/Plan；活动回答和专家会话禁止切换，避免状态不一致。
+@router.get('/{conversation_id}/workspace-artifacts')
+def workspace_artifacts(conversation_id: UUID, db: DB, ctx: CTX):
+    from app.api.files import file_dict
+    require(ctx, 'chat:use')
+    item = own_conversation(db, ctx, conversation_id)
+    return {'items': [{**file_dict(file), 'source_message_id': message_id}
+                      for file, message_id in conversation_workspaces.artifacts(db, ctx, item).values()]}
+
+
+@router.patch('/{conversation_id}/workspace')
+def change_workspace(conversation_id: UUID, body: WorkspaceBindingIn, request: Request, db: DB, ctx: CTX):
+    ctx = fresh_actor(db, ctx, 'chat:use', shared=True)
+    item = own_conversation(db, ctx, conversation_id)
+    space = conversation_workspaces.move(db, ctx, item, body)
+    audit(db, ctx, request, 'conversation.workspace', 'conversation', item.id,
+          {'project_workspace_id': str(space.id) if space else None, 'artifact_count': len(set(body.artifact_ids))})
+    return conversation_dict(item, space)
+
+
 @router.patch('/{conversation_id}/mode')
 def select_mode(conversation_id: UUID, body: ConversationModeIn, request: Request, db: DB, ctx: CTX):
     require(ctx, 'chat:use')
@@ -306,7 +380,7 @@ def select_mode(conversation_id: UUID, body: ConversationModeIn, request: Reques
     item.updated_at = datetime.now(UTC)
     audit(db, ctx, request, 'conversation.mode', 'conversation', item.id, {'chat_mode': body.chat_mode})
     db.flush()
-    return conversation_dict(item)
+    return conversation_with_workspace(db, item)
 
 
 # 变更会话知识库前检查归属和活动运行，校验所选知识库后保存选择并审计。
@@ -330,7 +404,7 @@ def select_knowledge(conversation_id: UUID, body: ConversationKnowledgeIn, reque
     item.knowledge_base_ids = [str(ident) for ident in body.knowledge_base_ids]
     item.updated_at = datetime.now(UTC)
     audit(db, ctx, request, 'conversation.knowledge', 'conversation', item.id, {'knowledge_base_ids': item.knowledge_base_ids})
-    return conversation_dict(item)
+    return conversation_with_workspace(db, item)
 
 
 # 校验技能权限、支持范围及版本，再锁定会话保存选择；生成中拒绝更换。
@@ -357,7 +431,7 @@ def select_skill(conversation_id: UUID, body: ConversationSkillIn, request: Requ
     audit(db, ctx, request, 'conversation.skill', 'conversation', item.id,
           {'skill_id': str(skill.id) if skill else None, 'skill_version': skill.version if skill else None})
     db.flush()
-    return {**conversation_dict(item), 'selected_skill': chat_skills.selection(db, ctx, item.skill_id)}
+    return {**conversation_with_workspace(db, item), 'selected_skill': chat_skills.selection(db, ctx, item.skill_id)}
 
 
 # 先锁模型再锁会话保存选择，保持与配置删除一致的锁顺序。
@@ -377,7 +451,7 @@ def select_model(conversation_id: UUID, body: ConversationModelIn, request: Requ
     audit(db, ctx, request, "conversation.model", "conversation", item.id,
           {"model_config_id": str(body.model_config_id) if body.model_config_id else None})
     db.flush()
-    return conversation_dict(item)
+    return conversation_with_workspace(db, item)
 
 
 # 仅修改本人未归档会话标题并记录审计，不改写消息内容。
@@ -388,7 +462,7 @@ def rename_conversation(conversation_id: UUID, body: ConversationIn, request: Re
     item.title = body.title
     audit(db, ctx, request, "conversation.rename", "conversation", item.id)
     db.flush()
-    return conversation_dict(item)
+    return conversation_with_workspace(db, item)
 
 
 # 对本人会话执行软归档，保留消息、附件与运行事实。
@@ -414,7 +488,7 @@ def restore_conversation(conversation_id: UUID, request: Request, db: DB, ctx: C
         item.updated_at = datetime.now(UTC)
         audit(db, ctx, request, 'conversation.restore', 'conversation', item.id)
         db.flush()
-    return conversation_dict(item)
+    return conversation_with_workspace(db, item)
 
 
 # 分页读取本人会话消息，并批量补齐有权查看的附件，避免逐条查询。
@@ -515,10 +589,15 @@ def feedback_summary(conversation_id: UUID, db: DB, ctx: CTX):
 def save_message(conversation_id: UUID, body: MessageIn, request: Request, db: DB, ctx: CTX):
     require(ctx, "chat:use")
     conversation = own_conversation(db, ctx, conversation_id)
-    # 同一会话的输入顺序由数据库事务锁序列化。
-    db.refresh(conversation, with_for_update=True)
-    if conversation.archived_at:
-        fail(404, "NOT_FOUND", "会话已归档")
+    previous = None
+    digest = hashlib.sha256(body.model_dump_json(exclude_none=True).encode()).hexdigest()
+    if body.client_request_id:
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                   {'key': f'note:{conversation.id}:{body.client_request_id}'})
+        previous = db.scalar(select(Message).where(Message.org_id == ctx.org_id,
+            Message.conversation_id == conversation_id, Message.client_request_id == body.client_request_id))
+    if previous is None:
+        snapshot = project_workspaces.snapshot_for_conversation(db, conversation, body.expected_workspace_revision)
     attachments = []
     if body.attachment_ids:
         require(ctx, "files:read")
@@ -530,18 +609,19 @@ def save_message(conversation_id: UUID, body: MessageIn, request: Request, db: D
         if len(available) != len(body.attachment_ids):
             fail(404, "ATTACHMENT_UNAVAILABLE", "部分附件不存在或已不可用，请重新选择")
         attachments = [available[file_id] for file_id in body.attachment_ids]
-    if body.client_request_id is not None:
-        previous = db.scalar(select(Message).where(Message.org_id == ctx.org_id,
-            Message.conversation_id == conversation_id, Message.client_request_id == body.client_request_id))
-        if previous is not None:
-            previous_files = list(db.scalars(select(MessageAttachment.file_id)
-                .where(MessageAttachment.message_id == previous.id, MessageAttachment.org_id == ctx.org_id)
-                .order_by(MessageAttachment.position)))
-            if previous.role != 'user' or previous.run_details or previous.content != body.content or previous_files != body.attachment_ids:
-                fail(409, 'MESSAGE_REQUEST_CONFLICT', '同一保存请求不能用于不同的消息')
-            return message_dict(previous, [attachment_dict(file, ctx, db) for file in attachments], db, ctx)
+    if previous is not None:
+        previous_files = list(db.scalars(select(MessageAttachment.file_id)
+            .where(MessageAttachment.message_id == previous.id, MessageAttachment.org_id == ctx.org_id)
+            .order_by(MessageAttachment.position)))
+        details = previous.run_details or {}
+        if (previous.role != 'user' or (details and details.get('_note_request_digest') != digest)
+                or previous.content != body.content or previous_files != body.attachment_ids):
+            fail(409, 'MESSAGE_REQUEST_CONFLICT', '同一保存请求不能用于不同的消息')
+        return message_dict(previous, [attachment_dict(file, ctx, db) for file in attachments], db, ctx)
     item = Message(org_id=ctx.org_id, conversation_id=conversation_id, role="user", content=body.content,
                    client_request_id=body.client_request_id, created_at=datetime.now(UTC))
+    if snapshot['project_workspace_id'] or body.expected_workspace_revision is not None:
+        item.run_details = {'_workspace_snapshot': snapshot, '_note_request_digest': digest}
     db.add(item)
     conversation.updated_at = datetime.now(UTC)
     if conversation.title == "新会话":
@@ -561,13 +641,20 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
     require(ctx, "chat:use")
     conversation = own_conversation(db, ctx, conversation_id)
     turn_digest = None
-    if body.selection:
+    if body.selection or body.expected_workspace_revision is not None:
+        key = f'ask:{ctx.member.id}:{conversation_id}:{body.client_request_id}'
+        db.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))'), {'key': key})
         turn_digest = hashlib.sha256(body.model_dump_json(exclude_none=True).encode()).hexdigest()
         previous_run = db.scalar(select(Message).where(Message.org_id == ctx.org_id, Message.conversation_id == conversation_id,
             Message.role == 'assistant', Message.client_request_id == body.client_request_id))
         if previous_run:
             if (previous_run.run_details or {}).get('_turn_request_digest') != turn_digest:
                 fail(409, 'CHAT_REQUEST_CONFLICT', '相同请求编号不能提交不同内容或能力')
+            if not ask_files.allowed(db, ctx.org_id, ctx.member.id,
+                    previous_run.run_details.get('_ask_files'), ctx.permissions):
+                fail(404, 'ASK_FILE_UNAVAILABLE', '原问题的附件已不可用')
+            from app.services.knowledge_access import guard_dependencies, message_dependencies
+            guard_dependencies(db, message_dependencies(db, previous_run))
             receipt = {'type': 'accepted', 'run_id': str(previous_run.id)}
             return Response('data: ' + json.dumps(receipt) + '\n\n', media_type='text/event-stream',
                 headers={'Cache-Control': 'no-store'})
@@ -621,7 +708,7 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
     run_id = uuid4()
     lease = acquire_run(ctx.org_id, conversation_id, run_id)
     try:
-        db.refresh(conversation, with_for_update=True)
+        workspace_snapshot = conversation_workspaces.ask_snapshot(db, conversation, body)
         no_active_task(db, ctx, conversation_id)
         if conversation.archived_at:
             fail(404, 'NOT_FOUND', '会话已归档')
@@ -669,7 +756,7 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
             if body.attachment_ids:
                 if len(set(body.attachment_ids)) != len(body.attachment_ids):
                     fail(422, 'DUPLICATE_ATTACHMENT', '同一文件请只选择一次')
-                bound = ask_files.bind(db, ctx, body.attachment_ids)
+                bound = ask_files.bind(db, ctx, body.attachment_ids, body.attachment_entry_ids)
                 user.run_details = {'_ask_file_inputs': bound}
             if selection:
                 user.run_details = {**(user.run_details or {}), '_turn_skill': selection.model_dump(mode='json', exclude_none=True)}
@@ -706,7 +793,12 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
                                      'epoch': ctx.member.execution_epoch},
                          'provider': model.provider, 'mode': chat_modes.public_snapshot(mode_snapshot), '_mode_snapshot': mode_snapshot})
         db.add(assistant)
-        assistant.run_details = {**assistant.run_details, 'permission_snapshot': permission_snapshot}
+        assistant.run_details = {**assistant.run_details, 'permission_snapshot': permission_snapshot,
+                                 '_workspace_snapshot': {**workspace_snapshot, 'materials': [
+                                     {'file_id': ref['id'], 'sha256': ref['sha256'], 'entry_id': ref.get('entry_id')}
+                                     for ref in bound]}}
+        if turn_digest:
+            assistant.run_details = {**assistant.run_details, '_turn_request_digest': turn_digest}
         if bound:
             assistant.run_details = {**assistant.run_details, '_ask_files': bound}
         if skill_snapshot:
@@ -715,8 +807,6 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
             if selection:
                 assistant.run_details = {**assistant.run_details, 'capability': {
                     **selection.model_dump(mode='json', exclude_none=True), 'name': skill.name}}
-            if turn_digest:
-                assistant.run_details = {**assistant.run_details, '_turn_request_digest': turn_digest}
         conversation.updated_at = datetime.now(UTC)
         if conversation.title == '新会话':
             conversation.title = user.content[:32]

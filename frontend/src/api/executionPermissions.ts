@@ -8,6 +8,7 @@ export interface PermissionState {
 export interface PermissionSnapshot { mode: 'default' | 'full_access' | 'legacy'; policy_version: number; source?: string }
 const revisions = new Map<string, number>()
 const pending = new Map<string, boolean>()
+const reads = new Map<string, Promise<PermissionState>>()
 // 把登录代次和会话标识组成缓存键，避免账号切换后复用旧权限。
 const key = (id: string) => `${currentAuthGeneration()}:${id}`
 // 设置该会话权限是否待确认的标记，使运行入口能在权限尚未就绪时阻止提交。
@@ -24,7 +25,18 @@ export function permissionFields(id?: string | null) {
   return revision === undefined ? {} : { expected_permission_revision: revision }
 }
 // 向服务端读取指定会话的权限模式、可选项和当前修订号。
-export const loadPermission = (id: string) => api<PermissionState>(`/conversations/${id}/permission-mode`)
+export function loadPermission(id: string) {
+  const scope = key(id)
+  const existing = reads.get(scope)
+  if (existing) return existing
+  const request = api<PermissionState>(`/conversations/${id}/permission-mode`).finally(() => reads.delete(scope))
+  reads.set(scope, request)
+  return request
+}
+// 首页首条提交会自动进入新会话，等待该会话控件的权限读取后再按已确认版本提交。
+export async function waitForPermissionRead(id: string) {
+  await reads.get(key(id))
+}
 // 携带预期版本保存会话权限模式，选择完全访问时同时发送用户确认标记。
 export const savePermission = (id: string, state: PermissionState, full: boolean) => api<PermissionState>(`/conversations/${id}/permission-mode`, {
   method: 'PATCH', body: JSON.stringify({ permission_mode: full ? 'full_access' : 'default',

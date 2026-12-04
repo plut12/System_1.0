@@ -912,6 +912,7 @@ def export_contents(document: dict, brief: dict) -> dict[str, bytes]:
 
 # 先生成并上传导出对象，再在事务内复核租约、权限与文档版本后发布文件记录；提交结果不确定时保留对象供核对。
 def publish(job, frozen: dict) -> None:
+    from app.modules.agents import workspace_scope
     brief = frozen["brief"]
     with checked(job) as (db, _, _, project):
         document = service.current_document(db, project)
@@ -1013,21 +1014,21 @@ def publish(job, frozen: dict) -> None:
                         )
                     )
             db.flush()
-            published = set(
-                db.scalars(
-                    select(WritingExport.format)
+            exports = db.execute(
+                    select(WritingExport.format, FileAsset)
                     .join(FileAsset, FileAsset.id == WritingExport.file_id)
                     .where(
                         WritingExport.document_id == document_id,
                         FileAsset.status == "ready",
                     )
                     .with_for_update(read=True)
-                )
-            )
-            if published != set(files):
+                ).all()
+            if {fmt for fmt, asset in exports} != set(files):
                 raise ModelCallError(
                     "AGENT_STORAGE_FAILED", "部分导出件已被移除，请重试导出"
                 )
+            for fmt, asset in exports:
+                workspace_scope.publish(db, run, run.workspace_snapshot, asset, f'academic:{document_id}:{fmt}')
             step = db.scalar(
                 select(AgentStep).where(
                     AgentStep.run_id == run.id, AgentStep.name == "exporting"

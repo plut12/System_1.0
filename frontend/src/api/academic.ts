@@ -60,7 +60,7 @@ export const saveAcademicProject = (id: string, body: { expected_revision: numbe
 // 在执行写作前检查缺失字段与材料，返回阻塞项供页面提示。
 export const academicPreflight = (id: string) => api<{ ready: boolean; issues: string[]; warnings: string[] }>(`/academic/projects/${id}/preflight`, { method: 'POST' })
 // 向指定项目提交写作阶段请求，返回可跟踪的专家运行。
-export const runAcademic = (id: string, body: { expected_revision: number; expected_permission_revision?: number; client_request_id: string; model_config_id: string; command: AcademicCommand; section_id?: string; instructions?: string; message?: string }) => api<ManuscriptRun>(`/academic/projects/${id}/runs`, { method: 'POST', body: JSON.stringify(body) })
+export const runAcademic = (id: string, body: { expected_revision: number; expected_permission_revision?: number; expected_workspace_revision?: number; client_request_id: string; model_config_id: string; command: AcademicCommand; section_id?: string; instructions?: string; message?: string }) => api<ManuscriptRun>(`/academic/projects/${id}/runs`, { method: 'POST', body: JSON.stringify(body) })
 // 将确认或修改后的大纲连同预期修订号提交给项目。
 export const saveAcademicOutline = (project: AcademicProject, outline: AcademicOutline) => api<AcademicProject>(`/academic/projects/${project.id}/outline`, { method: 'PATCH', body: JSON.stringify({ expected_revision: project.revision, outline, confirmed: true }) })
 // 按章节标识提交编辑结果，服务端据此创建新的文档版本。

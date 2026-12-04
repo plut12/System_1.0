@@ -163,6 +163,8 @@ class ConversationIn(BaseModel):
 
 
 class ConversationCreate(ConversationIn):
+    project_workspace_id: UUID | None = None
+    client_request_id: UUID | None = None
     model_config_id: UUID | None = None
     agent_key: str | None = Field(default=None, pattern=r'^[a-z][a-z0-9_-]{1,63}$')
     skill_id: UUID | None = None
@@ -217,6 +219,7 @@ class MessageFeedbackIn(BaseModel):
 
 
 class MessageIn(BaseModel):
+    expected_workspace_revision: int | None = Field(default=None, ge=0, strict=True)
     client_request_id: UUID | None = None
     content: DatabaseText = Field(default="", max_length=20000)
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=10)
@@ -238,6 +241,8 @@ class MessageIn(BaseModel):
 
 
 class ChatRunIn(BaseModel):
+    expected_workspace_revision: int | None = Field(default=None, ge=0, strict=True)
+    attachment_entry_ids: dict[UUID, UUID] | None = Field(default=None, max_length=10)
     selection: TurnSelection | None = None
     expected_permission_revision: int | None = Field(default=None, ge=0, strict=True)
     model_config = ConfigDict(extra='forbid')
@@ -253,6 +258,8 @@ class ChatRunIn(BaseModel):
     @model_validator(mode="after")
     def valid_run(self):
         self.content = self.content.strip()
+        if self.attachment_entry_ids and set(self.attachment_entry_ids).difference(self.attachment_ids):
+            raise ValueError("目录项必须对应本次显式选择的附件")
         if self.user_message_id:
             if self.content or self.attachment_ids:
                 raise ValueError("重新生成不能同时提交新内容")

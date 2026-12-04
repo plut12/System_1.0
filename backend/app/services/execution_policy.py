@@ -200,7 +200,7 @@ def check_chat_live(org_id, owner_id, snapshot):
 
 
 # 检查会话中未结束的规划、专家或问答运行，活动期间禁止切换执行权限模式。
-def assert_idle(db, ctx, conversation):
+def assert_idle(db, ctx, conversation, *, operation='切换权限'):
     from app.models.tasks import TaskRun
     from app.models.agents import AgentRun
     task = db.scalar(select(TaskRun.id).where(TaskRun.conversation_id == conversation.id,
@@ -211,7 +211,7 @@ def assert_idle(db, ctx, conversation):
     streaming = db.scalar(select(Message.id).where(Message.conversation_id == conversation.id,
         Message.org_id == ctx.org_id, Message.status == 'streaming').limit(1))
     if task or agent or streaming:
-        fail(409, 'EXECUTION_ACTIVE', '当前任务结束或停止后可切换权限')
+        fail(409, 'EXECUTION_ACTIVE', '当前任务结束或停止后可' + operation)
 
 
 # 锁定个人会话，确认无活动运行后核对修订号、可选模式和必要确认，再写入新的权限版本。

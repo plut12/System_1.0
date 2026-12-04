@@ -165,10 +165,19 @@ class FileAsset(Identity, Base):
 
 
 class Conversation(Identity, Base):
+    project_workspace_id: Mapped[UUID | None] = mapped_column()
+    workspace_revision: Mapped[int] = mapped_column(BigInteger, default=0, server_default='0')
+    create_request_id: Mapped[UUID | None] = mapped_column()
+    create_request_digest: Mapped[str | None] = mapped_column(Text)
     permission_mode: Mapped[str] = mapped_column(Text, default='default', server_default='default')
     permission_revision: Mapped[int] = mapped_column(BigInteger, default=0, server_default='0')
     __tablename__ = "conversations"
     __table_args__ = (UniqueConstraint("org_id", "id"), UniqueConstraint('org_id', 'owner_id', 'id', name='uq_conversation_owner'),
+                     ForeignKeyConstraint(['org_id', 'owner_id', 'project_workspace_id'],
+                         ['project_workspaces.org_id', 'project_workspaces.owner_id', 'project_workspaces.id'],
+                         name='fk_conversation_project_workspace'),
+                     UniqueConstraint('org_id', 'owner_id', 'create_request_id', name='uq_conversation_create_request'),
+                     Index('ix_conversation_project_workspace', 'org_id', 'owner_id', 'project_workspace_id', 'updated_at', 'id'),
                      ForeignKeyConstraint(["org_id", "owner_id"], ["memberships.org_id", "memberships.id"]),
                      ForeignKeyConstraint(["org_id", "model_config_id"], ["model_configs.org_id", "model_configs.id"], name="fk_conversations_model"),
                      ForeignKeyConstraint(['org_id', 'agent_key'], ['agents.org_id', 'agents.key'], name='fk_conversation_agent'),

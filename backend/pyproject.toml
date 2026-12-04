@@ -1,6 +1,6 @@
 [project]
 name = "haigong-workspace"
-version = "1.1.0"
+version = "1.0.0"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115,<1",
@@ -28,5 +28,3 @@ dependencies = [
   "rapidocr-onnxruntime==1.4.4; python_version < '3.13'",
   "onnxruntime==1.31.0; python_version < '3.13'",
 ]
-
-

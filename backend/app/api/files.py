@@ -49,11 +49,14 @@ def own_file(db, ctx, file_id, for_write=False):
 @router.get("")
 def list_files(db: DB, ctx: CTX, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
                q: str = Query('', max_length=200), status: str = Query('', pattern='^(|ready|pending|failed|deleting)$'),
-               file_type: str = Query('', pattern='^(|pdf|docx|xlsx|pptx|txt|md|csv|png|jpg|jpeg)$')):
+               file_type: str = Query('', pattern='^(|pdf|docx|xlsx|pptx|txt|md|csv|png|jpg|jpeg)$'),
+               owned_only: bool = False):
     require(ctx, "files:read")
     query = select(FileAsset).where(FileAsset.org_id == ctx.org_id, FileAsset.in_file_space, FileAsset.status != "deleted", func.kg_file(FileAsset.id, 'doc.download'))
-    if "files:read_all" not in ctx.permissions:
+    if owned_only or "files:read_all" not in ctx.permissions:
         query = query.where(FileAsset.owner_id == ctx.member.id)
+    if owned_only:
+        query = query.where(FileAsset.custodian_kb_id.is_(None))
     if q.strip():
         query = query.where(FileAsset.name.icontains(q.strip(), autoescape=True))
     if status:

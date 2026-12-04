@@ -56,12 +56,20 @@ def bind(db, ctx, identifiers):
 
 
 # 重新检查任务绑定的附件与当前可读范围，文件已删除或权限失效时中止执行。
-def validate(db, run, allowed):
+def validate(db, run, allowed, *, require_active=True):
     attachments = run.request.get('attachments', [])
-    if not attachments:
+    from app.modules.agents import workspace_scope
+    snapshot = run.request.get('workspace')
+    if require_active:
+        workspace_scope.active(db, run.org_id, run.owner_id, snapshot)
+    sources = (run.state or {}).get('_workspace_reads', []) if workspace_scope.workspace_id(snapshot) else []
+    if not attachments and not sources:
         return
     if 'files:read' not in allowed:
         raise ModelCallError('TASK_ACCESS_REVOKED', '附件读取权限已撤销')
+    workspace_scope.validate_sources(db, run.org_id, run.owner_id, snapshot, sources, allowed)
+    if not attachments:
+        return
     rows = {str(file.id): file for file in db.scalars(select(FileAsset).where(
         FileAsset.id.in_([UUID(item['id']) for item in attachments]),
         FileAsset.org_id == run.org_id, FileAsset.owner_id == run.owner_id))}
@@ -91,13 +99,16 @@ def read_verified_object(bucket, key, size, sha256, expected_sha=None):
 
 # 每次先复核文件归属并校验下载字节的哈希，再复用解析缓存，按请求范围返回文本与位置。
 def read(snapshot, values):
+    from app.modules.agents import workspace_scope
     with SessionFactory.begin() as db:
         set_memory_scope(db, snapshot['org_id'], snapshot['owner_id'])
+        request = snapshot.get('request', {})
+        workspace_scope.active(db, snapshot['org_id'], snapshot['owner_id'], request.get('workspace'))
         file = db.get(FileAsset, UUID(str(values['file_id'])))
-        if not eligible(file, snapshot['org_id'], snapshot['owner_id']):
-            raise ModelCallError('TASK_FILE_UNAVAILABLE', '本人文件不存在或已不可用')
-        if not file.in_file_space and not any(item['id'] == str(file.id) for item in snapshot.get('request', {}).get('attachments', [])):
-            raise ModelCallError('TASK_FILE_UNAVAILABLE', '本次任务未选择该会话附件')
+        entry = workspace_scope.permitted_file(db, snapshot['org_id'], snapshot['owner_id'],
+                    request, file, expected_entry=values.get('_workspace_entry_id'),
+                    frozen_source_sha=values.get('_frozen_local_sha256'))
+        entry_id = str(entry.id) if entry else None
         if file.size_bytes > get_settings().max_upload_bytes:
             raise ModelCallError('TASK_FILE_TOO_LARGE', '文件超过读取大小限制，请拆分文件')
         name, bucket, key, sha256, size = file.name, file.bucket, file.object_key, file.sha256, file.size_bytes
@@ -124,6 +135,8 @@ def read(snapshot, values):
         raise ModelCallError('TASK_FILE_RANGE', '读取位置超出文档范围，请使用上次返回的next_offset')
     end = min(len(text), offset + limit)
     return {'file_id': str(values['file_id']), 'name': name, 'sha256': sha256,
+            **({'content_sha256': content_hash} if entry_id and not sha256 else {}),
+            **({'entry_id': entry_id} if entry_id else {}),
             'content': text[offset:end], 'offset': offset, 'next_offset': end if end < len(text) else None,
             'total_characters': len(text), 'truncated': end < len(text),
             'page_count': parsed.page_count,

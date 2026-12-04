@@ -228,8 +228,8 @@ async function launch(command: AcademicCommand, text: string, sectionId?: string
   const current = project.value!
   const check = await academicPreflight(current.id)
   if (!check.ready) throw new Error(check.issues.join('；'))
-  const signature = JSON.stringify([current.id, command, text, sectionId, modelId.value])
-  if (!pendingRun || pendingRun.signature !== signature) pendingRun = { signature, body: { expected_revision: current.revision,
+  const signature = JSON.stringify([current.id, command, text, sectionId, modelId.value, props.conversation.project_workspace_id, props.conversation.workspace_revision])
+  if (!pendingRun || pendingRun.signature !== signature) pendingRun = { signature, body: { expected_revision: current.revision, expected_workspace_revision: props.conversation.workspace_revision ?? 0,
     client_request_id: crypto.randomUUID(), ...permissionFields(props.conversation.id), model_config_id: modelId.value, command, message: text, ...(sectionId ? { section_id: sectionId } : {}) } }
   try { await runAcademic(current.id, pendingRun.body); pendingRun = null; void useConversationActivity().refresh() }
   catch (e) { if (e instanceof ApiError && e.status >= 400 && e.status < 500) pendingRun = null; throw e }

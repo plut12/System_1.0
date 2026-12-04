@@ -13,6 +13,7 @@ import app.models.knowledge  # noqa: F401
 import app.models.access  # noqa: F401
 import app.models.academic  # noqa: F401
 import app.models.evaluations  # noqa: F401
+import app.models.connectors  # noqa: F401
 
 
 # 加载完整 ORM 元数据并选择离线 SQL 或在线迁移路径；迁移必须使用独立维护连接。

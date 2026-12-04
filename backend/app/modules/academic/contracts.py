@@ -86,6 +86,7 @@ class SourcePatch(AcademicInput):
 
 
 class RunIn(AcademicInput):
+    expected_workspace_revision: int | None = Field(default=None, ge=0, strict=True)
     expected_permission_revision: int | None = Field(default=None, ge=0, strict=True)
     expected_revision: int = Field(ge=1)
     client_request_id: UUID

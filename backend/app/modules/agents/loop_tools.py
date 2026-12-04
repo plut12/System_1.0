@@ -40,9 +40,23 @@ class Search(Strict):
 
 
 class ReadFile(Strict):
-    file_id: UUID
+    file_id: UUID | None = None
+    local_node_id: UUID | None = None
+    sha256: str | None = Field(default=None, pattern='^[0-9a-f]{64}$')
     offset: int = Field(default=0, ge=0, strict=True)
     max_characters: int = Field(default=10000, ge=500, le=12000, strict=True)
+
+    @model_validator(mode='after')
+    def selected_version(self):
+        if (self.file_id is None) == (self.local_node_id is None) or bool(self.local_node_id) != bool(self.sha256):
+            raise ValueError('请选择一个文件 ID，或提供本地条目 ID 和清单中的 SHA-256')
+        return self
+
+
+class ListFiles(Strict):
+    q: str = Field(default='', max_length=200)
+    parent_id: UUID | None = None
+    page: int = Field(default=1, ge=1, le=100000, strict=True)
 
 
 class SaveFile(Strict):
@@ -132,7 +146,7 @@ class ExportInput(Strict):
         return self
 
 
-TOOL_SCHEMAS = {'record_material_note': MaterialNote, 'web_search': Search, 'read_file': ReadFile, 'save_markdown': SaveFile,
+TOOL_SCHEMAS = {'record_material_note': MaterialNote, 'web_search': Search, 'read_file': ReadFile, 'list_files': ListFiles, 'save_markdown': SaveFile,
                 'execute_skill': SkillInput, 'export_document': ExportInput,
                 'write_document_section': WriteDocumentSection, 'assemble_document': AssembleDocument,
                 'load_skill': LoadSkill, 'read_package_resource': PackageResource}
@@ -143,8 +157,8 @@ TOOL_PERMISSIONS = {'record_material_note': {'files:read'}, 'web_search': set(),
 TOOL_DESCRIPTIONS = {
     'record_material_note': '保存可追溯材料笔记；arguments={source_action_id,quote,finding}。来源为本任务成功read_file动作，quote必须逐字来自该段原文，finding是待核实解读，不能当成已验证事实。',
     'web_search': '从 arxiv/crossref/wikipedia/github 检索公开资料。arguments={query,source,limit}，需用户允许联网；返回真实标题、摘要和来源链接。arxiv 普通关键词按 AND 组合，短语加双引号，也支持 all:/ti:/abs: 等原生布尔表达式；不要把年份当普通关键词。学术自然语言查询可选 crossref。空结果应简化检索条件或换源；来源连续失败或重复返回相同条目时必须换源。',
-    'list_files': '列出当前成员文件空间中的 ready 文件；arguments={}。',
-    'read_file': '读取本人ready文件，支持PDF、DOCX、XLSX、PPTX、文本、CSV及图片OCR，最大20MiB；arguments={file_id,offset?,max_characters?}，每次500至12000字符，默认10000。返回正文、页码位置、total_characters和next_offset；长文按next_offset继续，不把摘录当全文。',
+    'list_files': '列出本次可读取的文件，支持 q、parent_id、page。不指定 parent_id 时，同时从已绑定电脑查询 local_files 相对路径清单。每类每页最多40项。',
+    'read_file': '读取项目文件或本次附件用 {file_id}。读取 list_files 返回的电脑文件用 {local_node_id,sha256}，照抄清单标识和摘要，连接器按需同步。支持PDF、DOCX、XLSX、PPTX、文本、CSV及图片OCR。可选 offset、max_characters，每次500至12000字符，默认10000。长文按 next_offset 继续。',
     'save_markdown': '将正文新建为本人文件空间的 Markdown 交付物；arguments={name,content}，不会覆盖原文件，由执行权限策略决定是否确认。',
     'execute_skill': '执行目录中一个纯文本 Skill；arguments={skill_key,task,context}，返回真实模型结果。',
     'write_document_section': '独立纯文本生成一个完整章节并保存Markdown；arguments={title,instructions,target_characters,source_action_ids?}，target_characters为300..6000，来源为本任务成功web_search/read_file/record_material_note动作，省略则使用已有证据；附件保留文件hash与原文偏移；返回文件ID、hash及摘要，不在决策JSON中写正文。由执行权限策略决定是否确认。',
@@ -255,11 +269,15 @@ def validate_action(db, run, action, allowed):
             return values
         if action.name not in TOOL_PERMISSIONS or not TOOL_PERMISSIONS[action.name].issubset(allowed):
             raise ValueError()
-        if action.name == 'list_files':
-            if action.arguments:
-                raise ValueError()
-            return {}
         values = TOOL_SCHEMAS[action.name].model_validate(action.arguments).model_dump(mode='json', exclude_none=True)
+        if action.name == 'read_file' and values.get('local_node_id'):
+            from app.modules.agents.local_workspace_files import checked_node
+            checked_node(db, run, values)
+        elif action.name == 'read_file':
+            from app.modules.agents.workspace_scope import permitted_file
+            entry = permitted_file(db, run.org_id, run.owner_id, run.request, db.get(FileAsset, UUID(values['file_id'])))
+            if entry:
+                values['_workspace_entry_id'] = str(entry.id)
         if action.name == 'export_document' and (values.get('message_id') or values.get('conversation_file_id')):
             chosen = run.request.get('_selection', {})
             if (chosen.get('action') != 'export_document' or chosen.get('source_message_id') != values.get('message_id')
@@ -310,12 +328,20 @@ def check_access(db, run, action, allowed):
         if action.kind == 'reflect' and 'files:read' not in allowed:
             raise ModelCallError('TASK_ACCESS_REVOKED', '文件读取权限已撤销')
         artifact_metadata(db, run, action.arguments.get('candidate_file_id') or action.arguments['file_id'])
-    if action.kind == 'tool' and action.name == 'read_file':
+    if action.kind == 'tool' and action.name == 'read_file' and action.arguments.get('local_node_id'):
+        from app.modules.agents.local_workspace_files import checked_node
+        pinned = action.result.get('_local_input')
+        if pinned:
+            from app.modules.agents.workspace_scope import permitted_file
+            file = db.get(FileAsset, UUID(pinned['file_id']))
+            permitted_file(db, run.org_id, run.owner_id, run.request, file,
+                           expected_entry=pinned['_workspace_entry_id'], frozen_source_sha=action.arguments['sha256'])
+        else:
+            checked_node(db, run, action.arguments)
+    if action.kind == 'tool' and action.name == 'read_file' and action.arguments.get('file_id'):
+        from app.modules.agents.workspace_scope import permitted_file
         file = db.get(FileAsset, UUID(action.arguments['file_id']))
-        if not file or file.org_id != run.org_id or file.owner_id != run.owner_id or file.status != 'ready':
-            raise ModelCallError('TASK_FILE_UNAVAILABLE', '原始文件已删除或不可用')
-        if file.custodian_kb_id or file.knowledge_dependencies:
-            raise ModelCallError('TASK_FILE_UNAVAILABLE', '受控知识资料请通过知识问答或学术材料入口使用')
+        permitted_file(db, run.org_id, run.owner_id, run.request, file, expected_entry=action.arguments.get('_workspace_entry_id'))
     if action.name == 'record_material_note':
         from app.modules.agents.material_memory import validate_entries
         validate_entries(db, run, [action.arguments['_material_note']])
@@ -447,11 +473,57 @@ async def search(values):
 
 
 # 在成员作用域只读取本人文件元数据，结果不会暴露其他成员的文件。
-def list_files(snapshot):
+def list_files(snapshot, values=None):
+    from sqlalchemy import and_, func, or_
+    from app.models.workspaces import WorkspaceEntry
+    from app.modules.agents import workspace_scope
+    values = values or {}
+    org, member = snapshot['org_id'], snapshot['owner_id']
+    request = snapshot.get('request', {})
+    workspace = workspace_scope.workspace_id(request.get('workspace'))
+    offset = (values.get('page', 1) - 1) * 40
+    q = values.get('q', '').strip()
     with SessionFactory.begin() as db:
-        set_memory_scope(db, snapshot['org_id'], snapshot['owner_id'])
-        rows = db.scalars(select(FileAsset).where(FileAsset.org_id == snapshot['org_id'], FileAsset.owner_id == snapshot['owner_id'],
-            FileAsset.in_file_space, FileAsset.status == 'ready', FileAsset.custodian_kb_id.is_(None), FileAsset.knowledge_dependencies == []).order_by(FileAsset.created_at.desc()).limit(40))
+        set_memory_scope(db, org, member)
+        if workspace:
+            if not db.scalar(select(func.kg_permission('files:read'))):
+                raise ModelCallError('TASK_ACCESS_REVOKED', '当前文件读取权限已撤销')
+            workspace_scope.active(db, org, member, request['workspace'])
+            query = workspace_scope.entries(org, member, workspace).add_columns(FileAsset).outerjoin(
+                FileAsset, FileAsset.id == WorkspaceEntry.file_id).where(or_(WorkspaceEntry.file_id.is_(None), and_(
+                    FileAsset.org_id == org, FileAsset.owner_id == member, FileAsset.status == 'ready',
+                    FileAsset.custodian_kb_id.is_(None), FileAsset.knowledge_dependencies == [],
+                    func.kg_file(FileAsset.id, 'doc.download'))))
+            parent = values.get('parent_id')
+            if parent or not q:
+                query = query.where(WorkspaceEntry.parent_id == (UUID(str(parent)) if parent else None))
+            if q:
+                query = query.where(WorkspaceEntry.name.icontains(q, autoescape=True))
+            rows = db.execute(query.order_by(WorkspaceEntry.name_key, WorkspaceEntry.id).offset(offset).limit(41)).all()
+            visible = [{'id': str(file.id), 'name': entry.name, 'size_bytes': file.size_bytes,
+                        'entry_id': str(entry.id)} for entry, file in rows[:40] if file]
+            folders = [{'id': str(entry.id), 'name': entry.name} for entry, file in rows[:40] if file is None]
+            explicit = {row['id']: row for row in request.get('attachments', [])}
+            if not parent and not offset and explicit:
+                seen = {row['id'] for row in visible}
+                for file in db.scalars(select(FileAsset).where(FileAsset.id.in_([UUID(k) for k in explicit]),
+                        FileAsset.status == 'ready', FileAsset.owner_id == member, FileAsset.org_id == org,
+                        FileAsset.custodian_kb_id.is_(None), FileAsset.knowledge_dependencies == [], func.kg_file(FileAsset.id, 'doc.download'))):
+                    saved = explicit[str(file.id)]
+                    if (str(file.id) not in seen and q.casefold() in file.name.casefold()
+                            and file.sha256 == saved['sha256'] and file.size_bytes == saved['size_bytes']):
+                        visible.append({'id': str(file.id), 'name': file.name, 'size_bytes': file.size_bytes, 'source': 'attachment'})
+            local, more_local = [], False
+            if not parent:
+                from app.modules.agents.local_workspace_files import listed
+                local, more_local = listed(db, org, member, workspace, q, values.get('page', 1))
+            return {'files': visible, 'folders': folders, 'has_more': len(rows) > 40 or more_local,
+                    **({'local_files': local} if local else {})}
+        query = select(FileAsset).where(FileAsset.org_id == org, FileAsset.owner_id == member, FileAsset.in_file_space,
+            FileAsset.status == 'ready', FileAsset.custodian_kb_id.is_(None), FileAsset.knowledge_dependencies == [])
+        if q:
+            query = query.where(FileAsset.name.icontains(q, autoescape=True))
+        rows = db.scalars(query.order_by(FileAsset.created_at.desc(), FileAsset.id).offset(offset).limit(40))
         return {'files': [{'id': str(row.id), 'name': row.name, 'size_bytes': row.size_bytes} for row in rows]}
 
 
@@ -625,8 +697,16 @@ async def execute(job, snapshot, action):
             return cached
         return await search(args)
     if name == 'list_files':
-        return await asyncio.to_thread(list_files, snapshot)
+        return await asyncio.to_thread(list_files, snapshot, args)
     if name == 'read_file':
+        if args.get('local_node_id'):
+            pinned = action['result'].get('_local_input')
+            if not pinned:
+                raise ModelCallError('TASK_FILE_UNAVAILABLE', '所选版本尚未从设备同步')
+            result = await asyncio.to_thread(read_file, snapshot, {**args, **pinned, '_frozen_local_sha256': args['sha256']})
+            if result['sha256'] != args['sha256']:
+                raise ModelCallError('TASK_FILE_UNAVAILABLE', '本地材料版本已改变，请重新查看项目文件')
+            return result
         return await asyncio.to_thread(read_file, snapshot, args)
     if name == 'save_markdown':
         return await asyncio.to_thread(save_artifact, job, action['id'], args)

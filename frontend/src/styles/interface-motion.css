@@ -1,0 +1,102 @@
+.ws-history-chevron { flex-shrink: 0; }
+.ws-history-name[aria-expanded="true"] .ws-history-chevron { transform: rotate(90deg); }
+
+.files-page tbody tr.file-selected,
+.knowledge-documents tbody tr.knowledge-row-selected { background-color: var(--accent-soft); }
+
+:is(.capability-tile, .model-library-card, .memory-card, .role-card):focus-within {
+  border-color: var(--border-accent);
+}
+
+.request-summary dd { font-variant-numeric: tabular-nums; }
+
+@keyframes heading-enter {
+  from { opacity: 0.65; translate: 0 5px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes panel-reveal {
+  from { opacity: 0.65; }
+  to { opacity: 1; }
+}
+@keyframes selection-confirm {
+  from { scale: 0.78; }
+  to { scale: 1; }
+}
+@keyframes chart-rise {
+  from { scale: 1 0; }
+  to { scale: 1 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Only headings move on navigation. Forms, scroll containers and chat text stay in place. */
+  :is(.page-heading, .management-heading, .eval-heading, .agent-heading,
+      .conversation-header, .agent-chat-header, .agent-chat-welcome, .academic-chat-welcome) :is(h1, h2),
+  .academic-conversation-header strong, .capability-tabs, .knowledge-title h2, .eval-detail-title h3,
+  .eval-trial-detail > .eval-panel:first-child > h3 {
+    animation: heading-enter 220ms ease-out;
+  }
+
+  :is(.primary-nav .nav-item, .history-item, .ws-history-row button, .ws-row, .local-tabs button,
+      .history-search-tabs button, .history-search-open, .composer-add-category,
+      .management-categories a, .knowledge-choice, .capability-categories button,
+      .catalog-view-tabs button, .capability-tabs button, .segmented-tabs button,
+      .knowledge-content-tabs button, .model-library-tabs button, .definition-tabs button,
+      .eval-tabs button, .agent-mobile-tabs button, .document-preview-tab,
+      .rag-evidence-tabs button, .catalog-add-button) {
+    transition: background-color 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out;
+  }
+  .ws-history-chevron { transition: transform 160ms ease-out; }
+  .knowledge-documents tbody td { transition: background-color 160ms ease-out; }
+  .conversation-composer .chat-composer { transition: border-color 160ms ease-out; }
+  .composer-submit {
+    transition: background-color 150ms ease-out, color 150ms ease-out;
+  }
+  .composer-submit:enabled > svg { transition: scale 120ms ease-out; }
+  .composer-submit:enabled:active > svg { scale: 0.9; }
+
+  :is(.document-preview, .ws-history-chats, .ws-menu, .composer-add-panel,
+      .execution-body, .rag-source-text.is-expanded, .task-interrupt,
+      .knowledge-documents, .knowledge-search, .eval-trial-detail, .academic-chat-stage-card,
+      .model-test-success, .model-test-failure, .jump-to-latest,
+      .academic-chat-loading, .agent-chat-loading, .inline-error[role="alert"]) {
+    animation: panel-reveal 180ms ease-out;
+  }
+  :is(.memory-advanced, .agent-reference, .agent-review, .academic-chat-section,
+      .execution-detail, .definition-extra, .eval-panel details)[open] > :not(summary) {
+    animation: panel-reveal 180ms ease-out;
+  }
+
+  :is(.capability-tile, .memory-card, .role-card, .model-library-card, .system-banner,
+      .agent-steps li, .content-page .table-scroll tbody tr, .definition-table tbody tr,
+      .eval-table-wrap tbody tr, .expert-picker-card, .knowledge-picker-row) {
+    transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out;
+  }
+  .catalog-add-button.saved > svg, .agent-steps li.completed > svg {
+    animation: selection-confirm 170ms ease-out;
+  }
+  .capability-avatar svg { transition: transform 150ms ease-out; }
+  .capability-card:focus-visible .capability-avatar svg { transform: translateY(-2px); }
+
+  .chart-bar {
+    transform-origin: bottom;
+    animation: chart-rise 300ms cubic-bezier(0.22, 0.68, 0.28, 1);
+    transition: height 280ms ease-out;
+  }
+}
+
+@media (max-width: 780px) and (prefers-reduced-motion: no-preference) {
+  .agent-workspace > :is(.agent-brief, .agent-result):not(.mobile-hidden) {
+    animation: panel-reveal 180ms ease-out;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :is(.data-panel .table-scroll, .definition-table, .eval-table-wrap) tbody tr:hover {
+    background-color: var(--surface-sunken);
+  }
+  .files-page tbody tr.file-selected:hover,
+  .knowledge-documents tbody tr.knowledge-row-selected:hover { background-color: var(--accent-soft); }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .capability-card:hover .capability-avatar svg { transform: translateY(-2px); }
+}

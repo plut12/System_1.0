@@ -48,7 +48,7 @@ export interface TaskRun {
 }
 export interface TaskResponse { revision: number; decision: 'answer' | 'approve' | 'revise' | 'allow_once' | 'allow_run' | 'deny'; text?: string; answers?: Record<string, string | string[]> }
 /** 启动真实后台规划循环，不复用单次问答 SSE。 */
-export const startTask = (conversationId: string, content: string, requestId: string, attachmentIds: string[] = [], selection?: import('./turnCapabilities').TurnSelection) => api<TaskRun>(`/conversations/${conversationId}/task-runs`, { method: 'POST', body: JSON.stringify({ content, client_request_id: requestId, selection, ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}), ...permissionFields(conversationId) }) })
+export const startTask = (conversationId: string, content: string, requestId: string, attachmentIds: string[] = [], selection?: import('./turnCapabilities').TurnSelection, workspaceRevision?: number) => api<TaskRun>(`/conversations/${conversationId}/task-runs`, { method: 'POST', body: JSON.stringify({ content, client_request_id: requestId, selection, expected_workspace_revision: workspaceRevision, ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}), ...permissionFields(conversationId) }) })
 /** 恢复当前成员的清单和真实能力调用记录。 */
 export const getTask = (id: string) => api<TaskRun>(`/task-runs/${id}`)
 /** 回答或确认携带检查点版本，服务端拒绝过期决定。 */

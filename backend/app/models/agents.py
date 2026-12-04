@@ -21,6 +21,7 @@ def run_fk():
 
 
 class AgentRun(Identity, Base):
+    workspace_snapshot: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     permission_snapshot: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     __tablename__ = 'agent_runs'
     __table_args__ = (owner_fk(), UniqueConstraint('org_id', 'owner_id', 'id', name='uq_agent_run_owner'),

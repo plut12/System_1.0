@@ -2,13 +2,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { NButton, NInput, NPopover, NSpin, NTooltip } from 'naive-ui'
-import { ArrowLeft, ArrowUpRight, BookOpen, Bot, Check, ChevronRight, FolderOpen, Layers, ListChecks, MessageCircle, Paperclip, Plus, Search, Settings2, Upload } from 'lucide-vue-next'
+import { ArrowLeft, ArrowUpRight, BookOpen, Bot, Check, ChevronRight, FolderOpen, Layers, ListChecks, Paperclip, Plus, Search, Settings2, Upload } from 'lucide-vue-next'
+import ComposerModeOptions from './ComposerModeOptions.vue'
 import { agentCatalog, type AgentDefinition } from '../api/agents'
 import type { ChatMode, ChatSkill } from '../api/conversation'
 import { useAuth } from '../stores/auth'
 
 const props = defineProps<{
   disabled: boolean; scopeKey: string; agent?: { name: string }; agentFiles?: boolean; agentSettingsLabel?: string; agentFilesUnavailableReason?: string
+  suppressHint?: boolean
   turnPicker?: boolean
   askFilesEnabled?: boolean
   mode?: ChatMode
@@ -21,8 +23,24 @@ const emit = defineEmits<{
   'mode-change': [mode: ChatMode]
 }>()
 type Panel = 'files' | 'mode' | 'agents' | 'skills' | 'knowledge'
-const auth = useAuth(), show = ref(false), panel = ref<Panel | null>(null)
+const show = defineModel<boolean>('show', { required: true })
+const auth = useAuth(), panel = ref<Panel | null>(null)
 const trigger = ref<HTMLButtonElement>(), menu = ref<HTMLElement>()
+const hintVisible = ref(false)
+const hintBlocked = computed(() => props.disabled || props.suppressHint || show.value)
+let hintTimer: ReturnType<typeof setTimeout> | undefined
+function hideHint() {
+  clearTimeout(hintTimer)
+  hintTimer = undefined
+  hintVisible.value = false
+}
+function hoverHint(event: PointerEvent) {
+  hideHint()
+  if (event.pointerType === 'touch' || hintBlocked.value) return
+  hintTimer = setTimeout(() => { if (!hintBlocked.value) hintVisible.value = true }, 350)
+}
+watch(hintBlocked, blocked => { if (blocked) hideHint() }, { flush: 'sync' })
+onUnmounted(hideHint)
 const agentSearch = ref(''), skillSearch = ref(''), agents = ref<AgentDefinition[]>([])
 const loadingAgents = ref(false), agentError = ref('')
 let agentEpoch = 0, agentsLoaded = false
@@ -42,10 +60,6 @@ const categories = computed(() => [
     disabled: !!props.agent || props.mode === 'plan' || !auth.can('rag:read'), reason: '知识库用于有读取权限的普通 Ask 对话' },
 ])
 const titles: Record<Panel, string> = { files: '添加文件', mode: '选择模式', agents: '选择专家', skills: '选择技能', knowledge: '使用知识库' }
-const modes = [
-  { key: 'ask' as const, name: '仅问答', english: 'Ask', icon: MessageCircle, description: '回答问题、分析材料、讨论思路。' },
-  { key: 'plan' as const, name: '规划', english: 'Plan', icon: ListChecks, description: '澄清要求，确认清单后调用工具和子 Agent 执行。' },
-]
 /** filteredAgents: 按专家名称、介绍和标签执行不区分大小写的本地搜索。 */
 const filteredAgents = computed(() => agents.value.filter(/** 按当前搜索文本匹配名称、说明或标签，输入与目标统一规范化后比较。 */ row => `${row.name} ${row.description} ${row.tags.join(' ')}`.toLocaleLowerCase().includes(agentSearch.value.trim().toLocaleLowerCase())))
 /** filteredSkills: 按技能名称、稳定键和用途说明筛选快捷选择项。 */
@@ -153,22 +167,14 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
 watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而非整个表单或路由对象。 */ () => props.disabled, /** 进入上传或生成忙碌状态时关闭菜单，阻止继续选择互斥操作。 */ disabled => { if (disabled) close() })
 onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并阻止旧异步响应继续写入页面。 */ () => { agentEpoch++; window.removeEventListener('keydown', dismissOnEscape, true) })
 /** 弹窗关闭后回到仍在输入区内的添加按钮，不聚焦已卸载的快捷菜单条目。 */
-// 将键盘焦点交回触发按钮。
-defineExpose({ focus: () => trigger.value?.focus(), openPanel })
-/** 当前模式按钮复用添加菜单的分类面板，保持唯一选择状态。 */
-async function openPanel(key: Panel) {
-  if (props.disabled) return
-  show.value = true
-  await nextTick()
-  activate(key)
-}
+defineExpose({ focus: () => trigger.value?.focus() })
 </script>
 
 <template>
   <NPopover v-model:show="show" trigger="click" placement="top-start" raw :show-arrow="false" :disabled="disabled" :style="{ maxWidth: 'calc(100vw - 28px)', background: 'transparent', boxShadow: 'none' }">
     <template #trigger>
-      <NTooltip :disabled="show || disabled" :delay="350" :show-arrow="false" placement="top" :style="{ background: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border-soft)', maxWidth: 'min(280px, calc(100vw - 32px))', boxSizing: 'border-box', whiteSpace: 'normal' }">
-        <template #trigger><button ref="trigger" type="button" class="composer-add" :class="{ active: show }" aria-label="添加资料" aria-haspopup="menu" :aria-expanded="show" :disabled="disabled" @keydown.down.prevent="openFromKeyboard" @keydown.esc.stop.prevent="close(true)"><Plus :size="21" :stroke-width="1.8" /></button></template>
+      <NTooltip trigger="manual" :show="hintVisible && !hintBlocked" :animated="false" :show-arrow="false" placement="top" :style="{ background: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border-soft)', maxWidth: 'min(280px, calc(100vw - 32px))', boxSizing: 'border-box', whiteSpace: 'normal' }">
+        <template #trigger><button ref="trigger" type="button" class="composer-add" :class="{ active: show }" aria-label="添加资料" aria-haspopup="menu"  :aria-expanded="show" :disabled="disabled" @pointerenter="hoverHint" @pointerleave="hideHint" @pointerdown="hideHint" @keydown.down.prevent="openFromKeyboard" @keydown.esc.stop.prevent="close(true)"><Plus :size="21" :stroke-width="1.8" /></button></template>
         可添加文件、切换模式、选择专家、技能、使用知识库
       </NTooltip>
     </template>
@@ -185,13 +191,7 @@ async function openPanel(key: Panel) {
           <button type="button" class="composer-add-action" aria-label="从文件空间选择" :disabled="!auth.can('files:read')" @click="action('pick-files')"><FolderOpen :size="17" /><span>从文件空间选择<small>使用已经上传的文件</small></span></button>
           <p class="composer-add-note">每条消息最多 10 个文件，单个不超过 20 MiB。<strong v-if="!agent && mode === 'plan'">规划可读取所选个人文件，也可以仅保存到会话。</strong><strong v-else-if="!agent && askFilesEnabled">普通问答可根据所选文件回答，也可以仅保存到会话。</strong></p>
         </template>
-        <template v-else-if="panel === 'mode'">
-          <p class="composer-mode-current">当前：{{ mode === 'plan' ? '规划' : '仅问答' }}</p>
-          <div class="composer-mode-options" role="group" aria-label="对话模式">
-            <button v-for="item in modes" :key="item.key" type="button" class="composer-mode-option" :class="{ selected: (mode || 'ask') === item.key }" :aria-label="`${item.name} ${item.english}`" :aria-pressed="(mode || 'ask') === item.key" @click="chooseMode(item.key)"><component :is="item.icon" :size="18" /><span><strong>{{ item.name }}<small>{{ item.english }}</small></strong><span>{{ item.description }}</span></span><Check v-if="(mode || 'ask') === item.key" :size="16" /></button>
-          </div>
-          <p class="composer-add-note">先确认任务清单，再按需执行；联网和生成文件会单独确认。</p>
-        </template>
+        <ComposerModeOptions v-else-if="panel === 'mode'" :mode="mode" @select="chooseMode" />
         <template v-else-if="panel === 'agents'">
           <NInput v-model:value="agentSearch" clearable placeholder="搜索专家名称或用途" :input-props="{ 'aria-label': '搜索对话专家' }"><template #prefix><Search :size="14" /></template></NInput>
           <p v-if="agentError" class="composer-add-error" role="alert">{{ agentError }}<NButton text size="tiny" @click="loadAgents">重试</NButton></p>
