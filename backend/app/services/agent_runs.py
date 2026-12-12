@@ -17,6 +17,7 @@ from app.integrations.storage import object_storage
 from app.models.agents import AgentArtifact, AgentEvent, AgentJob, AgentRun, AgentStep
 # 独立后台进程写入 AgentRun 前，先注册其外键引用的项目表。
 from app.models.academic import WritingProject
+from app.models.catalog import Agent
 from app.models.entities import AuditLog, Conversation, Message, FileAsset, Membership, MembershipRole, ModelConfig, RolePermission, User
 from app.modules.agents.manuscript.contracts import LABELS, STEPS, Manuscript, ManuscriptRequest, markdown
 from app.modules.agents.manuscript.pipeline import prompt
@@ -36,6 +37,7 @@ ERRORS = {
     'EXECUTION_POLICY_DENIED': '当前执行能力或组织策略已收紧，请检查权限后再启动；原有结果已保留。',
     'EXECUTION_POLICY_UNSUPPORTED': '执行权限协议不兼容，请更新执行器。',
     **access.MESSAGES,
+    'AGENT_RETIRED': '此专家已下线，可查看已有记录',
     'AGENT_DEFINITION_DISABLED': '智能体已停用或归档，请联系管理员',
     'AGENT_SKILL_DISABLED': '关联 Skill 已停用、归档或使用权限已失效，请联系管理员',
     'AGENT_CANCELLED': '任务已停止', 'AGENT_ACCESS_REVOKED': '账号或执行权限已失效',
@@ -240,6 +242,8 @@ def sync_message(db, run):
 # 生成成员可见的运行响应，可按需附加步骤和鉴权产物元数据。
 def retry_configuration_issue(db, row):
     """输入或模型变化后旧检查点已不适用，重新入队前即应拒绝。"""
+    if row.agent_id and definitions.retired_builtin(db.get(Agent, row.agent_id)):
+        return 'AGENT_RETIRED'
     if row.project_id:
         project = db.get(WritingProject, row.project_id)
         if not project or project.revision != row.brief.get('project_revision'):
@@ -329,7 +333,7 @@ def public(db, row, detail=True):
     if data['can_retry']:
         issue = retry_configuration_issue(db, row)
         if issue:
-            data.update(can_retry=False, retry_blocked_code=issue, retry_blocked_reason=ERRORS[issue], restart_required=True)
+            data.update(can_retry=False, retry_blocked_code=issue, retry_blocked_reason=ERRORS[issue], restart_required=issue != 'AGENT_RETIRED')
     return data
 
 

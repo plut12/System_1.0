@@ -97,7 +97,7 @@ async def execute(job, *, yield_at=None):
         if not action and yield_at is not None and monotonic() >= yield_at:
             await asyncio.to_thread(runs.reschedule, job)
             return
-        if (not action and snapshot['state'].get('approved_version')
+        if (not action and selected.get('action') != 'csv_statistics' and snapshot['state'].get('approved_version')
                 and snapshot['state']['approved_version'] == snapshot['state'].get('plan_version')):
             prepared = snapshot['state'].get('_attachments_prepared', [])
             unread = next((item for item in snapshot['request'].get('attachments', []) if item['id'] not in prepared), None)
@@ -118,16 +118,30 @@ async def execute(job, *, yield_at=None):
                 with execution_step('action_execution'):
                     result = await loop_tools.execute(job, snapshot, action)
             except ModelCallError as error:
+                if action['name'] == 'csv_statistics' and error.code == 'SANDBOX_BUSY':
+                    from app.modules.agents.sandbox_execution import delay_busy
+
+                    if await asyncio.to_thread(delay_busy, job, action['id']):
+                        return
                 required_file = (snapshot['request'].get('require_attachment_reads') and action['name'] == 'read_file'
                                  and any(f['id'] == action['arguments'].get('file_id')
                                          for f in snapshot['request'].get('attachments', [])))
-                if selected or required_file or snapshot['request'].get('handoff') or error.code in {'TASK_LEASE_LOST', 'TASK_ACCESS_REVOKED', 'TASK_FAILED', 'EXECUTION_POLICY_DENIED', 'EXECUTION_APPROVAL_REQUIRED', 'TASK_APPROVAL_REQUIRED'} | PUBLICATION_ERRORS:
+                from app.modules.skills import guided
+
+                workflow = guided.bound(snapshot['request'])
+                optional = workflow and action['name'] in guided.config(workflow)['optional_tool_keys']
+                if (selected and not optional or required_file or snapshot['request'].get('handoff')
+                        or error.code in {'TASK_LEASE_LOST', 'TASK_ACCESS_REVOKED', 'TASK_FAILED',
+                            'EXECUTION_POLICY_DENIED', 'EXECUTION_APPROVAL_REQUIRED', 'TASK_APPROVAL_REQUIRED',
+                            'TEAM_REQUIRED_MEMBER_FAILED', 'EXPERT_RELEASE_REVOKED', 'SKILL_RELEASE_REVOKED'} | PUBLICATION_ERRORS):
                     raise
                 status = await asyncio.to_thread(runs.finish_action, job, action['id'], {'code': error.code, 'error': error.message}, True)
             else:
                 if result.get('model_metrics') and action['name'] != 'write_document_section':
                     await asyncio.to_thread(runs.record_model_metrics, job, result['model_metrics'],
                         'review' if action['kind'] == 'reflect' else 'delegation', f'action:{action["id"]}')
+                if action['name'] == 'csv_statistics':
+                    job['_sandbox_ack'] = result
                 with execution_step('action_completion'):
                     status = await asyncio.to_thread(runs.finish_action, job, action['id'], result)
             if status in runs.TERMINAL:
@@ -135,7 +149,14 @@ async def execute(job, *, yield_at=None):
             continue
         if snapshot['rounds'] >= snapshot['round_limit']:
             raise ModelCallError('TASK_STEP_LIMIT', '任务达到轮数上限')
-        if selected and selected['action'] != 'expert':
+        from app.modules.skills import guided
+
+        if guided.is_controlled_search(guided.bound(snapshot['request'])):
+            status = await asyncio.to_thread(runs.advance_controlled_search, job)
+            if status in runs.WAITING or status in runs.TERMINAL:
+                return
+            continue
+        if selected and selected['action'] not in {'expert', 'skill_workflow'}:
             from app.modules.agents.turn_capabilities import direct_action
             status = await asyncio.to_thread(runs.apply_action, job, direct_action(snapshot))
             if status in runs.WAITING or status in runs.TERMINAL:
@@ -182,7 +203,7 @@ async def execute(job, *, yield_at=None):
             status = await asyncio.to_thread(runs.apply_action, job, decision)
             invalid = 0
         except ModelCallError as error:
-            if error.code not in {'TASK_TOOL_ARGUMENTS', 'TASK_REFLECTION_ARGUMENTS', 'TASK_PLAN_REQUIRED', 'TASK_PLAN_CHANGED', 'TASK_REVIEW_REQUIRED', 'TASK_INVALID_ACTION', 'TASK_CLOSING_ACTION', 'TASK_RESEARCH_LIMIT', 'TASK_SYNTHESIS_REQUIRED'}:
+            if error.code not in {'TASK_TOOL_ARGUMENTS', 'TASK_REFLECTION_ARGUMENTS', 'TASK_PLAN_REQUIRED', 'TASK_PLAN_CHANGED', 'TASK_REVIEW_REQUIRED', 'TASK_INVALID_ACTION', 'TASK_CLOSING_ACTION', 'TASK_RESEARCH_LIMIT', 'TASK_SYNTHESIS_REQUIRED', 'SKILL_OUTPUT_INVALID'}:
                 raise
             invalid += 1
             await asyncio.to_thread(rejection, job, error.code, error.message, decision)
@@ -226,4 +247,8 @@ async def process_one(engine):
         log.info('Task execution stopped: run_id=%s code=%s', job['run_id'], code)
         if isinstance(error, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
             raise
+    if receipt := job.get('_sandbox_ack'):
+        from app.modules.agents.sandbox_execution import ack_committed
+
+        await ack_committed(job, receipt)
     return True

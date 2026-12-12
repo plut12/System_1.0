@@ -41,7 +41,7 @@ def eligible_tools(state: dict, tools: list[dict]) -> list[dict]:
     return [tool for tool in tools if allowed_tool(state, tool['name'])
             and has_sources(tool)
             and (not execution_budget.materialization_required(state) or tool['name'] in execution_budget.SYNTHESIS_TOOLS)
-            and not (state.get('closing') and (tool['name'] in {'web_search', 'execute_skill'}
+            and not (state.get('closing') and (tool['name'] in {'web_search', 'execute_skill', 'delegate_team'}
                 or tool['name'] == 'save_markdown' and state.get('closing_saves', 0) >= 1))]
 
 
@@ -49,6 +49,8 @@ def eligible_tools(state: dict, tools: list[dict]) -> list[dict]:
 def project_tools(snapshot: dict) -> tuple[list[dict], list[dict]]:
     state = snapshot['state']
     tools = eligible_tools(state, snapshot['tools'])
+    if snapshot['request'].get('_selection', {}).get('action') == 'skill_workflow':
+        return tools, []
     current = next((item['id'] for item in state.get('tasks', []) if item['status'] != 'completed'), None)
     focus = state.get('_tool_focus', {})
     if materialization_required(state) or execution_budget.materialization_required(state):
@@ -63,7 +65,7 @@ def project_tools(snapshot: dict) -> tuple[list[dict], list[dict]]:
         last = next((item.get('name') for item in reversed(state.get('observations', []))
                      if item.get('kind') == 'tool'), '')
         names = CONTINUATIONS.get(last, (last,)) if last else ('web_search', 'write_document_section', 'list_files')
-    chosen = [tool for tool in tools if tool['name'] in names]
+    chosen = [tool for tool in tools if tool['name'] in names or (current is not None and tool['name'] == 'delegate_team')]
     if not chosen:
         chosen = tools[:2]
     hidden = [tool for tool in tools if tool not in chosen]

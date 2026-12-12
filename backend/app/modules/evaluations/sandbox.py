@@ -26,6 +26,7 @@ class Sandbox:
     def __init__(self, profile, case, config, connection, emit, *, upstream=stream_chat):
         self.profile, self.case, self.config = profile, case, config
         self.connection, self.emit, self.upstream = connection, emit, upstream
+        self.tools = [name for name in TOOLS if name in profile.get('tool_keys', TOOLS)]
         self.files = {}
         self.material_id = str(uuid4())
         self.files[self.material_id] = {'id': self.material_id, 'name': '测试论文.md', 'content': case['material']}
@@ -97,9 +98,10 @@ class Sandbox:
             'request': {'content': self.case['prompt'], 'history': [], 'attachments': [
                 {'id': self.material_id, 'name': '测试论文.md', 'characters': len(self.case['material'])}],
                 'sandbox': ('仅可读本次材料/包内资料，保存Markdown为沙箱产物，无网络、Shell和生产文件。'
-                    '固定审稿任务保存正文后，评测器立即独立反思，通过后自动完成任务；'
+                    '若已保存正文，评测器立即独立反思，通过后自动完成任务；'
                     '不需要在控制动作JSON中重复复制已保存的长篇正文。')},
-            'tools': [{'name': name, 'description': TOOL_DESCRIPTIONS[name], 'parameters': TOOL_SCHEMAS[name].model_json_schema()} for name in TOOLS],
+            'tools': [{'name': name, 'description': TOOL_DESCRIPTIONS[name], 'parameters': TOOL_SCHEMAS[name].model_json_schema()}
+                      for name in self.tools],
             'agents': [], 'skills': [{'key': s['key'], 'name': s['name']} for s in self.profile.get('skills', [])],
             'loaded_skill_methods': copy.deepcopy(self.methods), 'rounds': rounds, 'round_limit': self.config['max_rounds'],
             'last_review': self.last_review}
@@ -119,7 +121,7 @@ class Sandbox:
 
     # 按工具约束校验请求，只在试次的内存材料、技能资源与产物中执行，记录可审计结果。
     async def tool(self, action, snapshot):
-        if action.name not in TOOLS:
+        if action.name not in self.tools:
             await self.record('tool_denied', {'name': action.name, 'reason': 'sandbox_capability_not_granted'})
             self.observe(action.name, {'error': '沙箱没有授予该能力，请使用本次材料和已提供工具'})
             return

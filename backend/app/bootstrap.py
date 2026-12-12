@@ -24,6 +24,7 @@ PERMISSIONS = [
     ('evaluations:review', '复核自己的评测试次', '专家评测'),
     ('evaluations:manage_baselines', '批准自己的评测基线', '专家评测'),
     ('execution:full_access', '选择授权范围内完全访问', '智能体'),
+    ('execution:sandbox_run', '执行组织已启用的隔离计算', '智能体'),
     ('rag:share', '管理获授权知识库共享', '知识库'),
     ('groups:manage', '管理项目组与成员', '知识库'),
     ('rag:govern', '知识资产治理', '知识库'),

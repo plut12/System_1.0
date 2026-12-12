@@ -4,9 +4,9 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { NAlert, NButton, NInput, NModal, NSwitch, NTag } from 'naive-ui'
 import { FileArchive, Upload } from 'lucide-vue-next'
 import { formatBytes } from '../api/client'
-import { importCapabilityPackage, previewCapabilityPackage, type CapabilityPackageImport, type CapabilityPackagePreview } from '../api/capabilityPackages'
+import { importCapabilityPackage, previewCapabilityPackage, type CapabilityPackageImport, type CapabilityPackagePreview, type PackageUpdateTarget } from '../api/capabilityPackages'
 
-const props = defineProps<{ show: boolean }>()
+const props = defineProps<{ show: boolean; target?: PackageUpdateTarget }>()
 const emit = defineEmits<{ 'update:show': [value: boolean]; imported: [value: CapabilityPackageImport] }>()
 const input = ref<HTMLInputElement>(), file = ref<File | null>(null), namespace = ref('')
 const preview = ref<CapabilityPackagePreview | null>(null), error = ref(''), enable = ref(true)
@@ -17,6 +17,7 @@ const busy = computed(() => inspecting.value || saving.value)
 const blocked = computed(() => !!preview.value?.blockers.length)
 // 检测预检结果是否提示已有包冲突。
 const conflict = computed(() => !!preview.value?.package.conflict)
+const sourceConflict = computed(() => preview.value?.source_match?.same_archive === false)
 let epoch = 0, controller: AbortController | undefined
 
 // 归档文件或命名空间变化时使旧预览失效，避免提交过期确认。
@@ -36,22 +37,27 @@ function selectFile(event: Event) {
 // 更新目标命名空间，要求重新预览后才能确认导入。
 function setNamespace(value: string) { if (!saving.value) { invalidate(); namespace.value = value } }
 // 发起归档预览并只接受与当前文件和命名空间匹配的结果。
-async function inspect() {
+async function inspect(upgrade?: PackageUpdateTarget) {
   if (!file.value || busy.value) return
   invalidate()
   const operation = epoch, selected = file.value, current = new AbortController()
   controller = current; inspecting.value = true
   try {
-    const result = await previewCapabilityPackage(selected, namespace.value, current.signal)
+    const result = await previewCapabilityPackage(selected, namespace.value, current.signal, upgrade || props.target)
     if (operation !== epoch || !props.show) return
     preview.value = result
     if (result.blockers.length) enable.value = false
   } catch (e) { if (operation === epoch && !current.signal.aborted) error.value = (e as Error).message }
   finally { if (operation === epoch) { inspecting.value = false; controller = undefined } }
 }
+function inspectUpgrade() {
+  const source = preview.value?.source_match
+  if (source?.upgrade_available) void inspect({ id: source.skill_id, expected_version: source.expected_version, kind: 'skill' })
+}
 // 将预览确认的哈希、命名空间和归档一同提交，成功后通知目录刷新。
 async function save() {
-  if (!file.value || !preview.value || busy.value || conflict.value || (enable.value && blocked.value)) return
+  if (!file.value || !preview.value || busy.value || conflict.value || sourceConflict.value
+      || ((preview.value.update_target || props.target)?.kind !== 'skill' && (enable.value || props.target) && blocked.value)) return
   const operation = epoch, current = new AbortController()
   controller = current; saving.value = true; error.value = ''
   try {
@@ -72,27 +78,32 @@ onUnmounted(() => { epoch++; controller?.abort() })
 </script>
 
 <template>
-  <NModal :show="show" preset="card" title="导入专家 / Skill 实现包" class="package-import-modal" :style="{ width: '740px', maxWidth: 'calc(100vw - 28px)' }" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving" @update:show="/* 弹层请求关闭时执行统一清理。 */ value => { if (!value) close() }">
+  <NModal :show="show" preset="card" :title="target ? (target.kind === 'skill' ? '导入技能包修订' : '导入专家包修订') : '导入专家 / Skill 实现包'" class="package-import-modal" :style="{ width: '740px', maxWidth: 'calc(100vw - 28px)' }" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving" @update:show="/* 弹层请求关闭时执行统一清理。 */ value => { if (!value) close() }">
     <div class="package-import-body" :aria-busy="busy">
       <p class="package-import-intro">先预览包中的角色、技能和依赖，再导入到当前组织。导入不会运行模型或包内脚本。</p>
       <label class="package-import-file"><FileArchive :size="25" /><span><strong>{{ file?.name || '选择 ZIP / tar.gz 实现包' }}</strong><small>{{ file ? formatBytes(file.size) : '支持 WorkBuddy 专家、专家团及独立 Skill 包，最大 16 MB' }}</small></span><input ref="input" type="file" accept=".zip,.tar.gz,.tgz" aria-label="选择专家或Skill实现包" :disabled="saving" @change="selectFile" /></label>
-      <label class="package-import-namespace"><span>命名空间 <small>同一组织内保持唯一，留空时从包名生成</small></span><NInput :value="namespace" :disabled="saving" placeholder="例如 thesis-guide" :maxlength="24" :input-props="{ 'aria-label': '导入命名空间' }" @update:value="setNamespace" /></label>
+      <label v-if="!target" class="package-import-namespace"><span>命名空间 <small>同一组织内保持唯一，留空时从包名生成</small></span><NInput :value="namespace" :disabled="saving" placeholder="例如 thesis-guide" :maxlength="24" :input-props="{ 'aria-label': '导入命名空间' }" @update:value="setNamespace" /></label>
       <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
-      <NButton :disabled="!file || saving" :loading="inspecting" @click="inspect"><Upload :size="15" />{{ preview ? '重新预览' : '预览实现包' }}</NButton>
+      <NButton :disabled="!file || saving" :loading="inspecting" @click="inspect()"><Upload :size="15" />{{ preview ? '重新预览' : '预览实现包' }}</NButton>
       <section v-if="preview" class="package-preview" aria-label="实现包预览">
         <header><div><strong>{{ preview.package.name }}</strong><NTag size="small">v{{ preview.package.version }}</NTag></div><span>{{ preview.package.kind === 'team' ? '专家团' : preview.agents.length ? '专家' : 'Skill' }} · {{ preview.package.file_count }} 个文件</span></header>
         <dl><dt>导入标识</dt><dd>{{ preview.package.namespace }}</dd><dt>内容 SHA-256</dt><dd class="package-hash">{{ preview.package.sha256 }}</dd></dl>
-        <NAlert v-if="conflict" title="命名空间已被其他内容使用" type="error">该标识下已有不同内容的实现包。请修改命名空间并重新预览，旧定义及运行记录会继续保留。</NAlert>
-        <NAlert v-else-if="preview.package.existing" title="此包已经导入" type="info">再次导入会返回已有定义，保留其当前启用状态，不会创建重复定义。</NAlert>
+        <p v-if="preview.update_target" class="package-import-note">目标 {{ preview.update_target.key }} · 源包 v{{ preview.update_target.previous_source_version }} → v{{ preview.package.version }} · 新增 {{ preview.update_target.added_text_files }} 个文本资源、修改 {{ preview.update_target.changed_text_files }} 个、移除 {{ preview.update_target.removed_text_files }} 个。保存后可在版本页发布。</p>
+        <NAlert v-if="sourceConflict" title="已有同源技能" type="info">现有源包 v{{ preview.source_match?.source_version }}。
+          <NButton v-if="preview.source_match?.upgrade_available" size="small" @click="inspectUpgrade">预览原技能升级</NButton>
+          <span v-else>请先在原技能的版本页发布当前定义，再导入修订。</span>
+        </NAlert>
+        <NAlert v-else-if="conflict" title="命名空间已被其他内容使用" type="error">请选择不同命名空间后重新预览。</NAlert>
+        <NAlert v-else-if="preview.package.existing || preview.source_match?.same_archive" title="此包已经导入" type="info">再次导入会复用现有定义。</NAlert>
         <div v-if="preview.agents.length" class="package-preview-list"><h4>角色（{{ preview.agents.length }}）</h4><article v-for="agent in preview.agents" :key="agent.key"><div><strong>{{ agent.name }}</strong><NTag v-if="agent.is_entry" size="small" :bordered="false">主入口</NTag></div><code>{{ agent.key }}</code><p>{{ agent.description }}</p></article></div>
-        <div v-if="preview.skills.length" class="package-preview-list"><h4>Skill（{{ preview.skills.length }}）</h4><article v-for="skill in preview.skills" :key="skill.key"><strong>{{ skill.name }}</strong><code>{{ skill.key }}</code><p>{{ skill.description }}</p></article></div>
+        <div v-if="preview.skills.length" class="package-preview-list"><h4>{{ preview.package.kind === 'skill' ? '技能库' : '专家包内技能' }}（{{ preview.skills.length }}）</h4><article v-for="skill in preview.skills" :key="skill.key"><strong>{{ skill.name }}</strong><code>{{ skill.key }}</code><p>{{ skill.description }}</p></article></div>
         <p v-if="!preview.skills.length" class="package-import-note">此包没有随包 Skill；专家可使用自己的角色指令运行。</p>
-        <NAlert v-if="preview.blockers.length" title="尚未适配的依赖" type="warning"><ul><li v-for="item in preview.blockers" :key="item">{{ item }}</li></ul><p>可先保存为停用定义，补齐依赖后再启用。</p></NAlert>
+        <NAlert v-if="preview.blockers.length" title="尚未适配的依赖" type="warning"><ul><li v-for="item in preview.blockers" :key="item">{{ item }}</li></ul><p>{{ target ? (target.kind === 'skill' ? '可保存草稿，发布前需补齐依赖。' : '请补齐依赖后重新上传。') : '可先保存为停用定义，补齐依赖后再启用。' }}</p></NAlert>
         <NAlert v-if="preview.warnings.length" title="兼容性说明" type="info"><ul><li v-for="item in preview.warnings" :key="item">{{ item }}</li></ul></NAlert>
-        <label class="package-import-enable">导入后启用 <NSwitch v-model:value="enable" :disabled="blocked || saving" :aria-disabled="blocked || saving" aria-label="导入后启用" /></label>
+        <label v-if="!target" class="package-import-enable">{{ preview.package.kind === 'skill' ? '发布后可用' : '导入后启用' }} <NSwitch v-model:value="enable" :disabled="blocked || saving" :aria-disabled="blocked || saving" aria-label="导入后启用" /></label>
       </section>
     </div>
-    <div class="modal-actions"><NButton :disabled="saving" @click="close">取消</NButton><NButton type="primary" :loading="saving" :disabled="!preview || inspecting || conflict || (enable && blocked)" @click="save">{{ preview?.package.existing && !conflict ? '确认已有定义' : enable ? '导入并启用' : '导入为停用定义' }}</NButton></div>
+    <div class="modal-actions"><NButton :disabled="saving" @click="close">取消</NButton><NButton type="primary" :loading="saving" :disabled="!preview || inspecting || conflict || sourceConflict || ((preview?.update_target || target)?.kind !== 'skill' && (enable || !!target) && blocked)" @click="save">{{ preview?.update_target || target ? ((preview?.update_target || target)?.kind === 'skill' ? '保存为技能草稿' : '保存为专家草稿') : preview?.package.existing || preview?.source_match?.same_archive ? '确认已有定义' : preview?.package.kind === 'skill' ? '导入为技能草稿' : enable ? '导入并启用' : '导入为停用定义' }}</NButton></div>
   </NModal>
 </template>
 

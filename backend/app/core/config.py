@@ -57,11 +57,18 @@ class Settings(BaseSettings):
     agent_coordinator_recovery_tokens: int = Field(default=4096, ge=256, le=8192)
     academic_run_timeout_seconds: float = Field(default=1800, ge=60, le=7200)
     document_cjk_font_path: str = ''
+    sandbox_runner_url: str = ''
+    sandbox_runner_token: str = ''
+    sandbox_runner_image: str = ''
+    sandbox_runner_ca: str = ''
+    sandbox_runner_client_cert: str = ''
+    sandbox_runner_client_key: str = ''
     memory_model_timeout_seconds: float = Field(default=30, ge=1, le=120)
     memory_retrieval_budget_seconds: float = Field(default=.8, ge=.05, le=3)
     memory_recent_turns: int = Field(default=10, ge=2, le=30)
     memory_summary_batch_tokens: int = Field(default=6000, ge=1000, le=16000)
     allowed_origins: list[str] = ["http://127.0.0.1:15173"]
+    local_desktop_enabled: bool = False
     cookie_secure: bool = False
     redis_url: str
     minio_endpoint: str = "127.0.0.1:19000"

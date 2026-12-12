@@ -165,17 +165,26 @@ class ConversationIn(BaseModel):
 class ConversationCreate(ConversationIn):
     project_workspace_id: UUID | None = None
     client_request_id: UUID | None = None
+    permission_mode: Literal['default', 'full_access'] = 'default'
+    acknowledged: bool = Field(default=False, strict=True)
     model_config_id: UUID | None = None
     agent_key: str | None = Field(default=None, pattern=r'^[a-z][a-z0-9_-]{1,63}$')
+    expected_expert_release_id: UUID | None = None
     skill_id: UUID | None = None
+    skill_release_id: UUID | None = None
+    skill_version: int | None = Field(default=None, ge=1)
     chat_mode: Literal['ask', 'plan'] = 'ask'
     knowledge_base_ids: list[UUID] = Field(default_factory=list, max_length=20)
 
     # 验证专家与独立技能绑定互斥，专家会话不能使用普通 Plan 模式。
     @model_validator(mode='after')
     def execution_mode(self):
+        if self.expected_expert_release_id and not self.agent_key:
+            raise ValueError('请为发布版本指定专家')
         if self.agent_key and self.skill_id:
             raise ValueError('请选择 Agent 或 Skill 中的一种执行方式')
+        if (self.skill_release_id or self.skill_version) and not self.skill_id:
+            raise ValueError('请为发布版本指定技能')
         if self.agent_key and self.chat_mode != 'ask':
             raise ValueError('专家会话使用其自己的执行流程，不能选择普通问答的规划模式')
         if self.knowledge_base_ids and (self.agent_key or self.chat_mode != 'ask'):
@@ -207,6 +216,13 @@ class ConversationSkillIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     skill_id: UUID | None
     skill_version: int | None = Field(default=None, ge=1)
+    skill_release_id: UUID | None = None
+
+    @model_validator(mode='after')
+    def check_release(self):
+        if self.skill_release_id and not self.skill_id:
+            raise ValueError('请为发布版本指定技能')
+        return self
 
 
 class ConversationModelIn(BaseModel):
@@ -250,7 +266,9 @@ class ChatRunIn(BaseModel):
     content: DatabaseText = Field(default="", max_length=20000)
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=10)
     user_message_id: UUID | None = None
+    retry_from_assistant_message_id: UUID | None = None
     skill_id: UUID | None = None
+    skill_release_id: UUID | None = None
     skill_version: int | None = Field(default=None, ge=1)
     chat_mode: Literal['ask', 'plan'] | None = None
 
@@ -258,6 +276,8 @@ class ChatRunIn(BaseModel):
     @model_validator(mode="after")
     def valid_run(self):
         self.content = self.content.strip()
+        if self.retry_from_assistant_message_id and (not self.user_message_id or self.selection):
+            raise ValueError("按原版本重试需要指定原问题和答复")
         if self.attachment_entry_ids and set(self.attachment_entry_ids).difference(self.attachment_ids):
             raise ValueError("目录项必须对应本次显式选择的附件")
         if self.user_message_id:

@@ -165,6 +165,7 @@ class FileAsset(Identity, Base):
 
 
 class Conversation(Identity, Base):
+    expert_release_id: Mapped[UUID | None] = mapped_column()
     project_workspace_id: Mapped[UUID | None] = mapped_column()
     workspace_revision: Mapped[int] = mapped_column(BigInteger, default=0, server_default='0')
     create_request_id: Mapped[UUID | None] = mapped_column()
@@ -181,7 +182,12 @@ class Conversation(Identity, Base):
                      ForeignKeyConstraint(["org_id", "owner_id"], ["memberships.org_id", "memberships.id"]),
                      ForeignKeyConstraint(["org_id", "model_config_id"], ["model_configs.org_id", "model_configs.id"], name="fk_conversations_model"),
                      ForeignKeyConstraint(['org_id', 'agent_key'], ['agents.org_id', 'agents.key'], name='fk_conversation_agent'),
+                     ForeignKeyConstraint(['org_id', 'expert_release_id'], ['expert_releases.org_id', 'expert_releases.id'], name='fk_conversation_expert_release'),
+                     CheckConstraint('expert_release_id is null or agent_key is not null', name='ck_conversation_expert_release'),
                      ForeignKeyConstraint(['org_id', 'skill_id'], ['skills.org_id', 'skills.id'], name='fk_conversation_skill'),
+                     ForeignKeyConstraint(['org_id', 'skill_id', 'skill_release_id'],
+                        ['skill_releases.org_id', 'skill_releases.skill_id', 'skill_releases.id'], name='fk_conversation_skill_release'),
+                     CheckConstraint('skill_release_id IS NULL OR skill_id IS NOT NULL', name='ck_conversation_skill_release'),
                      CheckConstraint('agent_key is null or skill_id is null', name='ck_conversation_execution_mode'),
                      CheckConstraint("chat_mode in ('ask', 'plan')", name='ck_conversation_chat_mode'),
                      CheckConstraint("agent_key is null or chat_mode = 'ask'", name='ck_conversation_agent_chat_mode'),
@@ -195,6 +201,7 @@ class Conversation(Identity, Base):
     model_config_id: Mapped[UUID | None] = mapped_column()
     agent_key: Mapped[str | None] = mapped_column(Text)
     skill_id: Mapped[UUID | None] = mapped_column()
+    skill_release_id: Mapped[UUID | None] = mapped_column()
     chat_mode: Mapped[str] = mapped_column(Text, default='ask', server_default='ask')
     knowledge_base_ids: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

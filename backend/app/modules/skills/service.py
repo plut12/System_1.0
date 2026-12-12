@@ -4,13 +4,11 @@
 """
 import asyncio
 from uuid import UUID
-from sqlalchemy import select
 from app.core.db import SessionFactory, set_memory_scope
 from app.core.errors import fail
-from app.models.catalog import Skill
 from app.modules.base import ExecutionScope, unavailable
 from app.modules.skills.contracts import SkillDefinition, SkillInvocation, SkillResult
-from app.services.chat_skills import support
+from app.services.chat_skills import catalog_entries, summary
 
 
 class DatabaseSkillService:
@@ -20,9 +18,14 @@ class DatabaseSkillService:
         def read():
             with SessionFactory.begin() as db:
                 set_memory_scope(db, scope.org_id, scope.member_id)
-                rows = db.scalars(select(Skill).where(Skill.org_id == scope.org_id, Skill.is_visible, Skill.is_enabled, Skill.deleted_at.is_(None)).order_by(Skill.created_at, Skill.id))
-                return [SkillDefinition.model_validate({**{c.name: getattr(row, c.name) for c in row.__table__.columns}, **support(row)})
-                    for row in rows if set(row.required_permissions).issubset(scope.permissions)]
+                items = []
+                for row, release in catalog_entries(db, scope):
+                    data = {c.name: getattr(row, c.name) for c in row.__table__.columns}
+                    if release:
+                        data.update(instructions=release.snapshot['instructions'], tool_names=[], input_schema={},
+                                    output_schema={}, required_permissions=release.snapshot['required_permissions'])
+                    items.append(SkillDefinition.model_validate({**data, **summary(row, release)}))
+                return items
         return await asyncio.to_thread(read)
 
     # 检查独立技能调用的身份和定义，再明确报告当前不支持的执行方式。

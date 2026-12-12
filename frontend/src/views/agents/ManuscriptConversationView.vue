@@ -1,7 +1,7 @@
 <!-- 在会话中收集文稿需求、选择模型和发起生成，展示执行过程与导出结果。 -->
 <script setup lang="ts">
 import { permissionLabel } from '../../api/executionPermissions'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, useMessage } from 'naive-ui'
 import { ArrowLeft, FilePenLine, Settings2 } from 'lucide-vue-next'
@@ -16,12 +16,14 @@ import AnswerActions from '../../components/AnswerActions.vue'
 import { api, formatTime } from '../../api/client'
 import { agentCatalog, generateManuscript, manuscriptDetail, manuscriptHistory, manuscriptOptions, readAgentEvents, retryManuscript, stopManuscript, type AgentDefinition, type AgentEvent, type ManuscriptBrief, type ManuscriptOptions, type ManuscriptRun } from '../../api/agents'
 import type { ChatModel, Attachment } from '../../api/conversation'
+import type { WorkspaceHost } from '../../api/workspaces'
 import { useConversations, type Conversation } from '../../stores/conversations'
 import { useConversationActivity } from '../../stores/conversationActivity'
 
 const props = defineProps<{ conversation: Conversation; initialDraft?: string; initialAttachments?: Attachment[]; launching?: boolean }>()
-const emit = defineEmits<{ 'agent-change': [key: string | null, draft: string, modelId: string | null, attachments: Attachment[]] }>()
+const emit = defineEmits<{ 'agent-change': [key: string | null, draft: string, modelId: string | null, attachments: Attachment[], releaseId?: string] }>()
 const router = useRouter(), route = useRoute(), chats = useConversations(), toast = useMessage()
+const workspace = inject<WorkspaceHost>('project-workspace')
 const agent = ref<AgentDefinition | null>(null), options = ref<ManuscriptOptions | null>(null), runs = ref<ManuscriptRun[]>([])
 const draft = ref(props.initialDraft || ''), attachments = ref<Attachment[]>([...(props.initialAttachments || [])]), loading = ref(true), sending = ref(false), error = ref(''), settingsOpen = ref(false)
 const savedDraft = useConversationDraft(props.conversation.id, draft, attachments)
@@ -42,9 +44,9 @@ const models = computed<ChatModel[]>(() => options.value?.models.map(/** 把持�
 /** unavailable: 确认已选模型是否仍在可用目录中，不悄悄替换失效选择。 */
 const unavailable = computed(() => !!modelId.value && !models.value.some(/** 按稳定标识匹配或排除当前目标，避免标题重名造成错选。 */ m => m.id === modelId.value))
 // 在会话可编辑且目标确有变化时，把当前草稿与附件移交给新专家。
-function changeAgent(key: string | null) {
+function changeAgent(key: string | null, releaseId?: string) {
   if (busy.value || loading.value || modelSaving.value || key === props.conversation.agent_key) return
-  emit('agent-change', key, draft.value, modelId.value, [...attachments.value])
+  emit('agent-change', key, draft.value, modelId.value, [...attachments.value], releaseId)
 }
 const statuses: Record<string, string> = { queued: '等待执行', running: '运行中', completed: '已完成', failed: '未完成', cancelled: '已停止' }
 /** displayName: 优先显示当前专家定义名称，旧记录或加载间隙才使用安全回退名称。 */
@@ -163,9 +165,12 @@ async function runAgent() {
   try {
     const run = await generateManuscript({ ...body, client_request_id: pendingId })
     if (!alive) return
+    workspace?.markSubmitted(props.conversation.id)
     pendingKey = ''; pendingId = ''; savedDraft.consume(submittedRevision); config.value.title = body.title
     update(run); total.value++; void useConversationActivity().refresh(); void subscribe(run); await chats.load(); void scroll()
-  } catch (e) { if (alive) error.value = (e as Error).message }
+  } catch (e) {
+    if (alive) { workspace?.markSubmissionFailed(props.conversation.id); error.value = (e as Error).message }
+  }
   finally { if (alive) sending.value = false }
 }
 /** 持久请求运行取消，继续以服务端终态为准保留已完成检查点。 */
@@ -235,12 +240,12 @@ onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并�
 </script>
 
 <template>
-  <section class="agent-chat" :class="{ 'chat-start': !loading && !runs.length && !error }" aria-label="智能体会话">
+  <section class="agent-chat" :class="{ 'chat-start': !options?.agent_retired && !loading && !runs.length && !error }" aria-label="智能体会话">
     <Teleport defer to="#conversation-header-slot"><header class="agent-chat-header"><div><span class="agent-chat-kicker"><FilePenLine :size="15" />{{ displayName }}</span><h1>{{ chats.items.find(/** 按会话 ID 查找当前个人历史记录，不依赖显示标题匹配。 */ c => c.id === conversation.id)?.title || conversation.title }}</h1></div><NButton text @click="router.push('/agents')"><ArrowLeft :size="15" />智能体</NButton></header></Teleport>
     <div class="agent-chat-messages" :aria-busy="loading" @scroll="trackScroll">
       <div v-if="loading" class="agent-chat-loading">正在读取会话…</div>
       <NButton v-if="runs.length < total" class="agent-load-older" text @click="history(true)">加载更早对话</NButton>
-      <div v-if="!loading && !runs.length" class="agent-chat-welcome"><span class="agent-avatar"><FilePenLine :size="37" :stroke-width="1.5" /></span><h2>让一段想法，成为完整文稿</h2><p>告诉我写什么、给谁看，以及需要包含的重点。<br />我会规划提纲、起草和审校，再生成 DOCX 与 PDF。</p></div>
+      <div v-if="!options?.agent_retired && !loading && !runs.length" class="agent-chat-welcome"><span class="agent-avatar"><FilePenLine :size="37" :stroke-width="1.5" /></span><h2>让一段想法，成为完整文稿</h2><p>告诉我写什么、给谁看，以及需要包含的重点。<br />我会规划提纲、起草和审校，再生成 DOCX 与 PDF。</p></div>
       <article v-for="run in runs" :key="run.run_id" class="agent-chat-turn">
         <div class="agent-user-message"><p>{{ run.brief?.requirements || run.title }}</p><time>{{ formatTime(run.created_at) }}</time></div>
         <div class="agent-assistant-heading"><span class="agent-avatar small"><FilePenLine :size="19" /></span><strong>{{ run.agent_name || displayName }}</strong><span>{{ run.model_name }} · {{ permissionLabel(run.permission_snapshot) }}</span><em :class="run.status">{{ statuses[run.status] }}</em></div>
@@ -255,10 +260,11 @@ onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并�
         <div class="agent-chat-artifacts" aria-label="文稿产物"><ArtifactCard v-for="file in run.artifacts" :key="file.file_id" :file="{ id: file.file_id, name: file.name, size_bytes: file.size_bytes, status: file.available ? 'ready' : 'unavailable' }" :preview-enabled="false" :label="`${file.format.toUpperCase()} 文稿`" /></div>
       </article><div ref="latest" />
     </div>
-    <div v-if="!loading && !runs.length && !error && agent?.examples.length" class="agent-chat-suggestions" aria-label="专家示例"><button v-for="example in agent.examples" :key="example" class="agent-chat-example" @click="draft = [draft, example].filter(Boolean).join('\n\n')">{{ example }}</button></div>
+    <div v-if="!options?.agent_retired && !loading && !runs.length && !error && agent?.examples.length" class="agent-chat-suggestions" aria-label="专家示例"><button v-for="example in agent.examples" :key="example" class="agent-chat-example" @click="draft = [draft, example].filter(Boolean).join('\n\n')">{{ example }}</button></div>
     <p v-if="error" role="alert" class="agent-error">{{ error }} <NButton text @click="error = ''; refreshModels()">刷新配置</NButton></p>
-    <p v-if="attachmentNotice" role="status" class="agent-error">{{ attachmentNotice }} <button v-if="academicTarget" type="button" :disabled="busy" @click="changeAgent(academicTarget)">改用学术写作并带入文件</button></p>
-    <ConversationComposer :allow-draft-while-busy="!loading && !launching" :conversation-id="conversation.id" v-model:draft="draft" v-model:attachments="attachments" :agent="{ name: displayName, key: conversation.agent_key || undefined }" agent-files :scope-key="conversation.id" :model-id="modelId" :models="models" :busy="busy || loading" :generating="!!active" :model-saving="modelSaving" :options-loading="optionsLoading" :options-error="''" :unavailable-model="unavailable" @agent-change="changeAgent" @agent-remove="changeAgent(null)" @save="runAgent" :stopping="stopping" @stop="stop" @model-change="changeModel" @refresh-models="refreshModels" @agent-settings="settingsOpen = true" />
+    <p v-if="!options?.agent_retired && attachmentNotice" role="status" class="agent-error">{{ attachmentNotice }} <button v-if="academicTarget" type="button" :disabled="busy" @click="changeAgent(academicTarget)">改用学术写作并带入文件</button></p>
+    <div v-if="options?.agent_retired" class="agent-error" role="status">此专家已下线。<NButton v-if="draft || attachments.length" text :disabled="busy || loading" @click="changeAgent(null)">将草稿带入普通问答</NButton></div>
+    <ConversationComposer v-else :allow-draft-while-busy="!loading && !launching" :conversation-id="conversation.id" v-model:draft="draft" v-model:attachments="attachments" :agent="{ name: displayName, key: conversation.agent_key || undefined }" agent-files :scope-key="conversation.id" :model-id="modelId" :models="models" :busy="busy || loading" :generating="!!active" :model-saving="modelSaving" :options-loading="optionsLoading" :options-error="''" :unavailable-model="unavailable" @agent-change="changeAgent" @agent-remove="changeAgent(null)" @save="runAgent" :stopping="stopping" @stop="stop" @model-change="changeModel" @refresh-models="refreshModels" @agent-settings="settingsOpen = true" />
     <NModal v-model:show="settingsOpen" preset="card" title="文稿写作设置" class="agent-settings-modal" :style="{ width: '620px', maxWidth: 'calc(100vw - 32px)' }"><NForm label-placement="top"><NFormItem label="文稿标题"><NInput v-model:value="config.title" :disabled="busy" placeholder="留空时使用首次问题作为标题" :maxlength="120" :input-props="{ 'aria-label': '文稿标题' }" /></NFormItem><div class="agent-field-pair"><NFormItem label="文稿类型"><NSelect v-model:value="config.kind" :disabled="busy" :options="options?.kinds || []" /></NFormItem><NFormItem label="表达风格"><NSelect v-model:value="config.tone" :disabled="busy" :options="[{value:'formal',label:'正式严谨'},{value:'concise',label:'简洁直接'},{value:'accessible',label:'通俗易读'}]" /></NFormItem></div><div class="agent-field-pair"><NFormItem label="目标读者"><NInput v-model:value="config.audience" :disabled="busy" :maxlength="200" /></NFormItem><NFormItem label="期望字数"><NInputNumber v-model:value="config.target_length" :disabled="busy" :min="300" :max="6000" :step="100" /></NFormItem></div><NFormItem label="参考材料"><NInput v-model:value="config.reference_text" :disabled="busy" type="textarea" :maxlength="12000" :autosize="{ minRows: 4, maxRows: 10 }" placeholder="粘贴事实、数据和原始材料，供文稿写作使用。" :input-props="{ 'aria-label': '参考材料' }" /></NFormItem><p class="agent-detail-footnote">可以从输入栏的工作空间引用项目文件，摘录和输入的参考正文合计最多 12,000 字符。</p><NButton type="primary" @click="settingsOpen = false">完成</NButton></NForm></NModal>
   </section>
 </template>

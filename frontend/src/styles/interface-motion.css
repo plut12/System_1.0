@@ -42,7 +42,7 @@
       .catalog-view-tabs button, .capability-tabs button, .segmented-tabs button,
       .knowledge-content-tabs button, .model-library-tabs button, .definition-tabs button,
       .eval-tabs button, .agent-mobile-tabs button, .document-preview-tab,
-      .rag-evidence-tabs button, .catalog-add-button) {
+      .rag-evidence-tabs button) {
     transition: background-color 150ms ease-out, color 150ms ease-out, border-color 150ms ease-out;
   }
   .ws-history-chevron { transition: transform 160ms ease-out; }
@@ -71,7 +71,7 @@
       .eval-table-wrap tbody tr, .expert-picker-card, .knowledge-picker-row) {
     transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out;
   }
-  .catalog-add-button.saved > svg, .agent-steps li.completed > svg {
+  .agent-steps li.completed > svg {
     animation: selection-confirm 170ms ease-out;
   }
   .capability-avatar svg { transition: transform 150ms ease-out; }

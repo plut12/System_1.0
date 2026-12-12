@@ -24,13 +24,6 @@
   min-width: 0;
   max-width: 100%;
 }
-/* 向上展开时，锚点跨过编辑工具栏；透明部分让点击穿透到实际操作按钮。 */
-.composer-context-bar .composer-context-anchor {
-  margin-top: calc(0px - var(--context-menu-clearance, 0px));
-  padding-top: var(--context-menu-clearance, 0px);
-  pointer-events: none;
-}
-.composer-context-bar .composer-context-anchor > button { pointer-events: auto; }
 .composer-context-bar .workspace-anchor {
   max-width: min(240px, 58%);
 }
@@ -38,7 +31,31 @@
 .conversation-composer .chat-composer-toolbar{flex-wrap:wrap;align-items:flex-end}
 .conversation-composer .chat-composer-toolbar .composer-tools{flex:1 1 230px;min-width:0;max-width:100%}
 .conversation-composer .chat-composer-toolbar .composer-submit-tools{flex:0 1 auto;max-width:100%;gap:6px}
-.conversation-composer .composer-submit-tools .composer-model-select{flex:0 1 auto;width:clamp(120px,25cqi,250px);min-width:0;max-width:100%}
+.composer-model-anchor {
+  --composer-model-height: 34px;
+  --composer-model-font-size: 12px;
+  --composer-model-padding-start: 12px;
+  --composer-model-padding-end: 28px;
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 48px;
+  max-width: min(258px, 32cqi);
+  height: var(--composer-model-height);
+  font-size: var(--composer-model-font-size);
+}
+.composer-model-measure {
+  display: block;
+  visibility: hidden;
+  overflow: hidden;
+  white-space: nowrap;
+  padding-inline: var(--composer-model-padding-start) var(--composer-model-padding-end);
+}
+.composer-model-anchor > .composer-model-select { position: absolute; inset: 0; width: 100%; }
+.composer-model-anchor .n-base-selection {
+  --n-padding-single-left: var(--composer-model-padding-start) !important;
+  --n-padding-single-right: var(--composer-model-padding-end) !important;
+}
+.composer-model-current { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-composer .composer-model-select .n-base-selection-label{min-width:0}
 .composer-voice{display:inline-flex;align-items:center;justify-content:center;flex:0 0 34px;width:34px;height:34px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--text-secondary);cursor:pointer;transition:background .15s,color .15s}
 .composer-voice:hover{background:var(--surface-sunken);color:var(--accent)}
@@ -56,7 +73,7 @@
 @container composer (max-width:620px){
  .conversation-composer .chat-composer-toolbar .composer-tools{flex:1 1 100%;min-width:0}
  .conversation-composer .chat-composer-toolbar .composer-submit-tools{flex:1 1 100%;min-width:0;justify-content:flex-end}
- .conversation-composer .composer-submit-tools .composer-model-select{flex:1 1 0;width:auto;max-width:280px}
+ .composer-model-anchor{max-width:min(258px,100%)}
 }
 @media(max-width:760px),(pointer:coarse){
  .composer-context-bar { padding: 1px 8px 2px; gap: 2px 4px; }

@@ -1,9 +1,11 @@
 // 按会话和登录身份跟踪执行权限及其版本，供模式切换和运行提交时校验。
 import { api, currentAuthGeneration } from './client'
 
-export interface PermissionState {
-  permission_mode: 'default' | 'full_access'; permission_revision: number
+export interface PermissionOptions {
   allowed_modes: ('default' | 'full_access')[]; unavailable_reason?: string | null
+}
+export interface PermissionState extends PermissionOptions {
+  permission_mode: 'default' | 'full_access'; permission_revision: number
 }
 export interface PermissionSnapshot { mode: 'default' | 'full_access' | 'legacy'; policy_version: number; source?: string }
 const revisions = new Map<string, number>()
@@ -33,6 +35,7 @@ export function loadPermission(id: string) {
   reads.set(scope, request)
   return request
 }
+export const loadPermissionOptions = () => api<PermissionOptions>('/conversations/permission-options')
 // 首页首条提交会自动进入新会话，等待该会话控件的权限读取后再按已确认版本提交。
 export async function waitForPermissionRead(id: string) {
   await reads.get(key(id))

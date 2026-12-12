@@ -3,3 +3,4 @@ backend/app/modules/evaluations/data/** -text
 assets/experts/*.zip binary
 desktop/*.py text eol=lf
 frontend/public/downloads/*.pyz binary
+backend/app/sandbox/csv_program.py text eol=lf

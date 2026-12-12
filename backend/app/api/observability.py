@@ -127,4 +127,4 @@ def system_health(db: DB, ctx: CTX):
             'queues': queues, 'configured_models': models, 'capability_health': capability_health,
             'queue_scope': 'visible_to_current_member',
             'request_metrics': request_log_writer.snapshot(), 'keyword_cache': cache_info(),
-            "features": {"model": True, "rag": True, "agent": True, "skill": True}, "version": "1.0.0"}
+            "features": {"model": True, "rag": True, "agent": True, "skill": True}, "version": "1.0.1"}

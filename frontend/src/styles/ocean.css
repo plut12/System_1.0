@@ -49,8 +49,7 @@ button, a { touch-action: manipulation; }
 .chat-welcome p { color: var(--text-muted); font-size: 14px; margin-top: 12px; }
 .chat-welcome-modes { background: var(--surface-sunken); border: 1px solid var(--border); padding: 4px; }
 .chat-welcome-modes > * { color: var(--text-muted); }
-.chat-welcome-modes > button { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--border-accent); }
-.chat-welcome-modes > a:hover { background: var(--surface-hover); color: var(--text-primary); }
+.chat-welcome-modes > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--border-accent); }
 
 .chat-suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding-bottom: 8px; }
 .chat-suggestions > p { grid-column: 1 / -1; color: var(--text-muted); margin-bottom: 2px; font-size: 12px; }

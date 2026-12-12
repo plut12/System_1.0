@@ -1,6 +1,6 @@
 """管理数据库中的专家和技能目录，检查管理权限、定义关联与运行快照。"""
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 from pydantic import ValidationError
 
 from sqlalchemy import delete, select
@@ -12,7 +12,7 @@ from app.integrations.models import ModelCallError
 from app.models.catalog import Agent, AgentSkill, Skill
 from app.models.entities import Membership, MembershipRole, Permission, Role, User
 from app.modules.agents.manuscript.contracts import VERSION_ID
-from app.modules.agents.registry import CATALOG, EXECUTORS, EXECUTOR_SPECS, SKILL_SEEDS, stage_label
+from app.modules.agents.registry import EXECUTORS, EXECUTOR_SPECS, RETIRED_BUILTIN_AGENT_KEYS, SKILL_SEEDS, stage_label
 
 STAGES = ('planning', 'drafting', 'reviewing')
 
@@ -32,19 +32,15 @@ def require_admin(db, ctx, kind):
         fail(403, 'ADMIN_REQUIRED', '仅系统管理员可以管理智能体和 Skill')
 
 
-# 幂等补齐内置专家及阶段 Skill，不覆盖管理员已维护的现有定义。
+# 幂等补齐可独立使用的内置 Skill。
 def seed_definitions(db, org_id):
     """仅在显式初始化组织时写入，读取目录时不得隐式创建定义。"""
-    skill_ids = []
     for value in SKILL_SEEDS:
         db.execute(insert(Skill).values(id=uuid4(), org_id=org_id, **value, is_enabled=True, is_visible=True, is_builtin=True).on_conflict_do_nothing(index_elements=['org_id', 'key']))
-        skill_ids.append(db.scalar(select(Skill.id).where(Skill.org_id == org_id, Skill.key == value['key'])))
-    initial = {k: v for k, v in CATALOG[0].items() if k not in ('version', 'version_id', 'steps')}
-    ident = db.execute(insert(Agent).values(id=uuid4(), org_id=org_id, **initial, is_builtin=True, is_enabled=True,
-        instructions='忠实于已提供材料，保持正式、清晰的中文表达。').on_conflict_do_nothing(index_elements=['org_id', 'key']).returning(Agent.id)).scalar_one_or_none()
-    if ident:
-        db.add_all([AgentSkill(org_id=org_id, agent_id=ident, skill_id=s, position=i) for i, s in enumerate(skill_ids)])
-        db.flush()
+
+
+def retired_builtin(row: Agent | None) -> bool:
+    return bool(row and row.deleted_at and row.is_builtin and row.key in RETIRED_BUILTIN_AGENT_KEYS)
 
 
 # 查找本组织未归档定义，可为更新请求取得行锁。
@@ -57,9 +53,11 @@ def own(db, model, org, ident, lock=False):
 
 
 # 通过组织内稳定 key 解析专家，避免使用前端传入的动态执行路径。
-def by_key(db, org, key, enabled=True):
-    row = db.scalar(select(Agent).where(Agent.org_id == org, Agent.key == key, Agent.deleted_at.is_(None)))
-    if not row or (enabled and not row.is_enabled):
+def by_key(db, org, key, enabled=True, *, include_retired=False):
+    row = db.scalar(select(Agent).where(Agent.org_id == org, Agent.key == key))
+    if row and not enabled and include_retired and retired_builtin(row):
+        return row
+    if not row or row.deleted_at or (enabled and not row.is_enabled):
         fail(409, 'AGENT_UNAVAILABLE', '智能体已停用或不可用')
     return row
 
@@ -79,8 +77,8 @@ def executable(row, skills, permissions=None):
         if spec.skill_keys else len(skills) == len(spec.skill_stages) and {s.stage for s in skills} == set(spec.skill_stages))
     return (row.is_enabled and not row.deleted_at and EXECUTORS.get(row.executor_key) == row.executor_version
         and matches
-        and all(s.is_enabled and not s.deleted_at and not s.tool_names for s in skills)
-        and (permissions is None or all(set(s.required_permissions).issubset(permissions) for s in skills)))
+        and all(s.is_enabled and not s.deleted_at and (s.uses_releases or not s.tool_names) for s in skills)
+        and (permissions is None or all(s.uses_releases or set(s.required_permissions).issubset(permissions) for s in skills)))
 
 
 def package_ready(row):
@@ -96,18 +94,40 @@ def package_ready(row):
 # 校验关联技能及权限后冻结专家和技能定义，作为本轮持久运行依据。
 def snapshot(db, row, permissions):
     from app.modules.skills.runtime import freeze_runtime
+    from app.services import chat_skills, skill_releases
     skills = linked(db, row)
     if not executable(row, skills, permissions):
         fail(409, 'AGENT_SKILL_UNAVAILABLE', '智能体所需 Skill 未启用、未完整配置或当前账号无使用权限')
     profile = {'id': str(row.id), 'key': row.key, 'name': row.name, 'version': row.version,
         'executor_key': row.executor_key, 'executor_version': row.executor_version, 'instructions': row.instructions,
-        'skills': [{'id': str(s.id), 'key': s.key, 'name': s.name, 'stage': s.stage, 'version': s.version,
-            'instructions': s.instructions, 'required_permissions': s.required_permissions} for s in skills]}
+        'skills': []}
+    for skill in skills:
+        if skill.uses_releases:
+            release = skill_releases.find(db, skill, skill.active_release_id)
+            if (not release or release.revoked_at
+                    or permissions is not None and not chat_skills.permissions(skill, release).issubset(permissions)):
+                fail(409, 'AGENT_SKILL_UNAVAILABLE', '专家依赖的技能没有可用发布版本')
+            saved = skill_releases.snapshot(release)
+            if row.executor_key != 'workbuddy':
+                if saved.get('runtime', {}).get('mode') == 'tool_guided' or saved['stage'] != skill.stage:
+                    fail(409, 'AGENT_SKILL_UNAVAILABLE', '技能发布版本与文稿阶段不兼容')
+                saved['instructions'] = saved.get('definition_instructions', saved['instructions'])
+            if permissions is not None:
+                from app.modules.skills.discovery import materialize
+
+                try:
+                    saved = materialize(db, row.org_id, saved, permissions)
+                except ModelCallError as error:
+                    fail(409, error.code, error.message)
+        elif row.executor_key == 'workbuddy':
+            saved = chat_skills.freeze(skill)
+        else:
+            saved = {key: getattr(skill, key) for key in ('key', 'name', 'stage', 'version', 'instructions', 'required_permissions')}
+            saved['id'] = str(skill.id)
+        profile['skills'].append(saved)
     if row.executor_key == 'workbuddy':
         from app.services.capability_packages import freeze_agent_package
-        from app.services.chat_skills import freeze
         profile['package'] = freeze_agent_package(db, row) or {}
-        profile['skills'] = [freeze(s) for s in skills]
     return freeze_runtime(profile)
 
 
@@ -117,13 +137,26 @@ def check_snapshot(db, org, profile, permissions):
     row = db.get(Agent, UUID(profile['id']))
     if not row or row.org_id != org or not row.is_enabled or row.deleted_at:
         raise ModelCallError('AGENT_DEFINITION_DISABLED', '智能体已停用或归档')
-    if profile.get('executor_key') == 'workbuddy' and not package_ready(row):
+    if pinned := profile.get('expert_release'):
+        from app.services.expert_releases import check_live
+        check_live(db, org, row.id, pinned)
+    from app.models.capability_packages import CapabilityPackage
+    pinned_package_id = (profile.get('package') or {}).get('id') if pinned else None
+    pinned_package = db.get(CapabilityPackage, UUID(pinned_package_id)) if pinned_package_id else None
+    if profile.get('executor_key') == 'workbuddy' and (
+            (pinned_package_id and (not pinned_package or pinned_package.org_id != org or pinned_package.blockers))
+            or (not pinned and not package_ready(row))):
         raise ModelCallError('AGENT_DEFINITION_DISABLED', '实现包依赖不可用')
     if profile.get('executor_key') == 'workbuddy' and profile['skills'] and 'skills:use' not in permissions:
         raise ModelCallError('AGENT_SKILL_DISABLED', '关联Skill的使用权限已撤销')
     for saved in profile['skills']:
+        if saved.get('release_id'):
+            from app.services.chat_skills import check_snapshot as check_skill
+            check_skill(db, org, saved, permissions)
+            continue
         skill = db.get(Skill, UUID(saved['id']))
-        if not skill or skill.org_id != org or not skill.is_enabled or skill.deleted_at or not set(saved['required_permissions']).issubset(permissions):
+        if (not skill or skill.org_id != org or not skill.is_enabled or skill.deleted_at
+                or (set(saved['required_permissions']) | set(skill.required_permissions)) - permissions):
             raise ModelCallError('AGENT_SKILL_DISABLED', '关联 Skill 已停用、归档或使用权限已失效')
 
 
@@ -138,20 +171,56 @@ def turn_unavailable_reason(row, permissions):
     return None
 
 
-def catalog(db, ctx):
-    rows = db.scalars(select(Agent).where(Agent.org_id == ctx.org_id, Agent.is_visible, Agent.is_enabled, Agent.deleted_at.is_(None)).order_by(Agent.created_at, Agent.id))
-    from app.services.chat_skills import support
+def catalog_package(db, row: Agent, release=None):
+    from app.models.capability_packages import CapabilityPackage
+    ident = row.package_id
+    if release:
+        pinned = release.snapshot['profile'].get('package', {}).get('id')
+        ident = UUID(pinned) if pinned else None
+    if ident:
+        package = db.get(CapabilityPackage, ident)
+        if package and package.org_id == row.org_id:
+            return package
+    return None
+
+
+def catalog(db, ctx, *, agent_key: str | None = None):
+    query = select(Agent).where(Agent.org_id == ctx.org_id, Agent.is_visible, Agent.is_enabled, Agent.deleted_at.is_(None))
+    if agent_key is not None:
+        query = query.where(Agent.key == agent_key)
+    rows = db.scalars(query.order_by(Agent.created_at, Agent.id))
+    from app.services import capability_packages, chat_skills, expert_releases
     cards = []
+    methods = None
     for row in rows:
-        skills = linked(db, row)
-        if executable(row, skills, ctx.permissions):
+        release = None
+        if row.published_release_id:
+            release = expert_releases.own(db, row, row.published_release_id)
+            try:
+                expert_releases.checked_profile(db, row, release, ctx.permissions)
+            except ModelCallError:
+                continue
+            card = {**release.snapshot['card'], **expert_releases.summary(release)}
+        else:
+            skills = linked(db, row)
+            if not executable(row, skills, ctx.permissions):
+                continue
             card = public_card(row)
             card['turn_unavailable_reason'] = turn_unavailable_reason(row, ctx.permissions)
-            card['operations'] = [{'key': s.key, 'definition_id': s.id, 'version': s.version,
-                'stage': s.stage, 'name': {'reviewing': '审校草稿', 'drafting': '起草正文', 'planning': '规划提纲'}.get(s.stage, s.name)}
-                for s in skills if row.executor_key == 'manuscript' and 'skills:use' in ctx.permissions
-                and s.is_visible and support(s)['chat_available']]
-            cards.append(card)
+            card['operations'] = []
+            if row.executor_key == 'manuscript' and 'skills:use' in ctx.permissions:
+                if methods is None:
+                    methods = {item['id']: item for item in chat_skills.choices(db, ctx) if item['chat_available']}
+                for skill in skills:
+                    if method := methods.get(str(skill.id)):
+                        stage = method['stage']
+                        card['operations'].append({'key': method['key'], 'definition_id': method['id'],
+                            'version': method['version'], 'release_id': method.get('release_id'), 'stage': stage,
+                            'name': {'reviewing': '审校草稿', 'drafting': '起草正文', 'planning': '规划提纲'}.get(stage, method['name'])})
+        if package := catalog_package(db, row, release):
+            card.update(expert_type=package.kind, source_kind='package',
+                        presentation=capability_packages.catalog_presentation(package, row.source_name, card))
+        cards.append(card)
     return cards
 
 
@@ -171,17 +240,25 @@ def public(db, row):
     if isinstance(row, Agent):
         skills = linked(db, row)
         data.update(skill_ids=[s.id for s in skills], skills=[{'id': s.id, 'name': s.name, 'stage': s.stage, 'is_enabled': s.is_enabled, 'is_visible': s.is_visible} for s in skills], runnable=executable(row, skills))
+    elif row.package_id and row.source_name == 'multi-search-engine':
+        from app.models.capability_packages import CapabilityPackage
+        from app.modules.skills.controlled_search import matches
+
+        data['controlled_search_available'] = matches(db.get(CapabilityPackage, row.package_id), row)
     return data
 
 
 # 校验技能关联的组织、存在性与阶段要求，加锁后保存有序关系。
-def validate_links(db, ctx, values):
+def validate_links(db, ctx, agent, values):
+    from app.services.chat_skills import is_public
     skill_ids = values['skill_ids']
     if len(skill_ids) != len(set(skill_ids)):
         fail(422, 'INVALID_SKILL_LINKS', '不能重复关联同一 Skill')
     found = list(db.scalars(select(Skill).where(Skill.org_id == ctx.org_id, Skill.id.in_(skill_ids), Skill.deleted_at.is_(None)).order_by(Skill.id).with_for_update(read=True)))
     if len(found) != len(skill_ids):
         fail(404, 'DEFINITION_NOT_FOUND', '关联 Skill 不存在或不属于本组织')
+    if any(s.package_id != agent.package_id and not is_public(db, s) for s in found):
+        fail(422, 'SKILL_PACKAGE_SCOPE', '专家包内 Skill 仅可关联同包专家')
     spec = EXECUTOR_SPECS.get(values['executor_key'])
     valid = len(found) <= 20 if values['executor_key'] == 'workbuddy' else spec and (len(found) == len(spec.skill_keys) and {s.key for s in found} == set(spec.skill_keys)
         if spec.skill_keys else len(found) == len(spec.skill_stages) and {s.stage for s in found} == set(spec.skill_stages))
@@ -214,6 +291,8 @@ def save(db, ctx, model, body, ident=None):
             fail(422, 'IMMUTABLE_EXECUTOR', '内置专家的执行器不可更改，可以创建自定义专家')
         if model is Agent and row.package_id and values.get('executor_key', row.executor_key) != 'workbuddy':
             fail(422, 'IMMUTABLE_EXECUTOR', '导入专家使用原生通用执行器，不能改成固定文稿流程')
+        if model is Agent and row.published_release_id and values.get('executor_key', row.executor_key) != row.executor_key:
+            fail(422, 'IMMUTABLE_EXECUTOR', '专家已有发布版本，请保留使用的执行流程')
         schema = AgentIn if model is Agent else SkillIn
         original = {key: getattr(row, key) for key in schema.model_fields if key != 'skill_ids'}
         if model is Agent:
@@ -230,13 +309,17 @@ def save(db, ctx, model, body, ident=None):
     else:
         values = body.model_dump()
         row = model(id=uuid4(), org_id=ctx.org_id, created_by=ctx.member.id)
-    if values.get('is_enabled') and not package_ready(row):
+    if values.get('is_enabled') and not (model is Skill and values['uses_releases']) and not package_ready(row):
         fail(422, 'CAPABILITY_DEPENDENCIES_UNSUPPORTED', '实现包有未接入依赖，不能启用')
     if model is Agent:
         if not ident or 'skill_ids' in provided or ('is_enabled' in provided and values['is_enabled']):
-            validate_links(db, ctx, values)
+            validate_links(db, ctx, row, values)
     else:
         validate_permissions(db, values)
+        if values.get('discovery_config'):
+            from app.modules.skills.discovery import DiscoveryConfig
+
+            values['discovery_config'] = DiscoveryConfig.model_validate(values['discovery_config']).model_dump(mode='json')
     skill_ids = values.pop('skill_ids', None)
     for key, value in values.items():
         setattr(row, key, value)

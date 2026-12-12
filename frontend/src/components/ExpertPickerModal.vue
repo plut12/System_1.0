@@ -7,8 +7,8 @@ import { agentCatalog, type AgentDefinition } from '../api/agents'
 import { listLibrary, type LibraryItem } from '../api/capabilityLibrary'
 import { useAuth } from '../stores/auth'
 
-const props = defineProps<{ show: boolean; scopeKey: string; disabled: boolean; currentKey?: string; selectionNote?: string }>()
-const emit = defineEmits<{ 'update:show': [value: boolean]; select: [key: string]; closed: [] }>()
+const props = defineProps<{ show: boolean; scopeKey: string; disabled: boolean; currentKey?: string; currentReleaseId?: string | null; selectionNote?: string }>()
+const emit = defineEmits<{ 'update:show': [value: boolean]; select: [key: string, releaseId: string | undefined, name: string]; closed: [] }>()
 const auth = useAuth(), identifier = useId(), searchInput = ref<InputInst>()
 const agents = ref<AgentDefinition[]>([]), library = ref<LibraryItem[]>([])
 const search = ref(''), category = ref('全部'), tab = ref<'all' | 'mine'>('all'), selectedKey = ref('')
@@ -64,9 +64,10 @@ function changeTab(value: 'all' | 'mine') { tab.value = value; category.value = 
 /** 确认之前不创建会话、不更改草稿，也不触发模型；使用当前专家只关闭弹窗。 */
 function confirm() {
   if (!canConfirm.value || !selected.value) return
-  const key = selected.value.key
+  const { key, release_id, name } = selected.value
   emit('update:show', false)
-  if (key !== props.currentKey) emit('select', key)
+  if (key !== props.currentKey || (props.currentReleaseId !== undefined && (release_id ?? null) !== props.currentReleaseId))
+    emit('select', key, release_id, name)
 }
 
 /** 打开后把键盘焦点放入搜索框，模态焦点约束和 Esc 由 NModal 管理。 */

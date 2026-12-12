@@ -1,4 +1,4 @@
-"""幂等写入内置学术模板和定义，供系统初始化时建立写作目录。
+"""幂等写入内置学术模板和技能，供系统初始化使用。
 
 目录读取不会触发初始化写入。
 """
@@ -11,9 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models.academic import AcademicTemplate, AcademicTemplateVersion
-from app.models.catalog import Agent, AgentSkill, Skill
+from app.models.catalog import Skill
 from app.modules.academic.catalog import BUILTIN_TEMPLATES, ROLES
-from app.modules.agents.registry import ACADEMIC_AGENTS
 
 
 # 按固定键顺序和编码计算模板摘要，用于识别相同内容并校验模板版本。
@@ -57,7 +56,6 @@ def seed_academic(db, org_id) -> None:
             )
             .on_conflict_do_nothing(index_elements=["org_id", "template_id", "version"])
         )
-    skill_ids = []
     for key, (name, instructions) in ROLES.items():
         db.execute(
             insert(Skill)
@@ -75,30 +73,3 @@ def seed_academic(db, org_id) -> None:
             )
             .on_conflict_do_nothing(index_elements=["org_id", "key"])
         )
-        skill_ids.append(
-            db.scalar(select(Skill.id).where(Skill.org_id == org_id, Skill.key == key))
-        )
-    for definition in ACADEMIC_AGENTS:
-        ident = db.execute(
-            insert(Agent)
-            .values(
-                id=uuid4(),
-                org_id=org_id,
-                **definition,
-                is_builtin=True,
-                is_enabled=True,
-                is_visible=True,
-            )
-            .on_conflict_do_nothing(index_elements=["org_id", "key"])
-            .returning(Agent.id)
-        ).scalar_one_or_none()
-        if ident:
-            db.add_all(
-                [
-                    AgentSkill(
-                        org_id=org_id, agent_id=ident, skill_id=skill, position=i
-                    )
-                    for i, skill in enumerate(skill_ids)
-                ]
-            )
-    db.flush()

@@ -10,14 +10,15 @@ import { useAuth } from '../stores/auth'
 
 const props = defineProps<{
   disabled: boolean; scopeKey: string; agent?: { name: string }; agentFiles?: boolean; agentSettingsLabel?: string; agentFilesUnavailableReason?: string
-  suppressHint?: boolean
+  suppressHint?: boolean; showAgentSettings?: boolean
+  expertDraft?: boolean
   turnPicker?: boolean
   askFilesEnabled?: boolean
   mode?: ChatMode
   skills: ChatSkill[]; selectedSkill?: ChatSkill | null; optionsLoading: boolean; optionsError: string
 }>()
 const emit = defineEmits<{
-  upload: []; 'pick-files': []; 'agent-settings': []; 'agent-change': [key: string]
+  upload: []; 'pick-files': []; 'agent-settings': []; 'agent-change': [key: string, releaseId: string | undefined, name: string]
   'skill-change': [id: string]; 'refresh-options': []; 'browse-agents': []; 'browse-skills': []; 'pick-knowledge': []
   'turn-picker': []
   'mode-change': [mode: ChatMode]
@@ -45,19 +46,20 @@ const agentSearch = ref(''), skillSearch = ref(''), agents = ref<AgentDefinition
 const loadingAgents = ref(false), agentError = ref('')
 let agentEpoch = 0, agentsLoaded = false
 /** categories: 按专家绑定和文件、技能权限设置各分类可用性及禁用原因。 */
+const expertContext = computed(() => !!props.agent || !!props.expertDraft)
 const categories = computed(() => [
   { key: 'files' as const, label: '添加文件', aria: '添加文件', icon: Paperclip,
-    disabled: (!!props.agent && !props.agentFiles) || (!auth.can('files:read') && !auth.can('files:write')),
-    reason: props.agent ? props.agentFilesUnavailableReason || '当前专家请通过写作设置提供参考材料' : '当前角色没有文件权限' },
+    disabled: (expertContext.value && !props.agentFiles) || (!auth.can('files:read') && !auth.can('files:write')),
+    reason: expertContext.value && !props.agentFiles ? props.agentFilesUnavailableReason || '当前专家请通过写作设置提供参考材料' : '当前角色没有文件权限' },
   { key: 'mode' as const, label: '模式', aria: '选择模式', icon: ListChecks,
-    disabled: !!props.agent, reason: '专家会话使用其自己的执行流程' },
+    disabled: expertContext.value, reason: '专家会话使用其自己的执行流程' },
   { key: 'agents' as const, label: '专家', aria: '选择专家', icon: Bot,
     disabled: !auth.can('agents:use') || !auth.can('chat:use'), reason: '当前角色没有专家使用权限' },
   { key: 'skills' as const, label: '技能', aria: '选择技能', icon: Layers,
-    disabled: !!props.agent || !auth.can('skills:use'),
-    reason: props.agent ? '专家会话使用其关联技能，单独使用技能 请新建普通会话' : '当前角色没有技能使用权限' },
+    disabled: expertContext.value || !auth.can('skills:use'),
+    reason: expertContext.value ? '专家会话使用其关联技能' : '当前角色没有技能使用权限' },
   { key: 'knowledge' as const, label: '使用知识库', aria: '使用知识库', icon: BookOpen,
-    disabled: !!props.agent || props.mode === 'plan' || !auth.can('rag:read'), reason: '知识库用于有读取权限的普通 Ask 对话' },
+    disabled: expertContext.value || props.mode === 'plan' || !auth.can('rag:read'), reason: '知识库用于有读取权限的普通 Ask 对话' },
 ])
 const titles: Record<Panel, string> = { files: '添加文件', mode: '选择模式', agents: '选择专家', skills: '选择技能', knowledge: '使用知识库' }
 /** filteredAgents: 按专家名称、介绍和标签执行不区分大小写的本地搜索。 */
@@ -113,7 +115,7 @@ function hoverPanel(key: Panel) {
 /** 知识库是独立弹层入口；键盘聚焦时同样收起上一分类的预览。 */
 function focusCategory(key: Panel) { if (key === 'knowledge') panel.value = null }
 /** 关闭菜单并通知上层创建专家会话，菜单不直接提交推理请求。 */
-function chooseAgent(key: string) { close(); emit('agent-change', key) }
+function chooseAgent(item: AgentDefinition) { close(); emit('agent-change', item.key, item.release_id, item.name) }
 /** 关闭菜单并通知上层保存技能选择，保留当前输入草稿。 */
 function chooseSkill(id: string) { close(); emit('skill-change', id) }
 /** 通知上层切换 Ask/Plan 并恢复按钮焦点，持久化失败由上层处理。 */
@@ -182,21 +184,21 @@ defineExpose({ focus: () => trigger.value?.focus() })
       <div class="composer-add-menu-list" role="menu" aria-label="添加内容">
         <button v-if="turnPicker" type="button" role="menuitem" class="composer-add-category" @click="close(); emit('turn-picker')"><Layers :size="17" />本条使用能力</button>
         <button v-for="item in categories" :key="item.key" type="button" role="menuitem" class="composer-add-category" :class="{ active: panel === item.key }" :data-panel="item.key" :aria-label="item.aria" aria-haspopup="dialog" :aria-expanded="panel === item.key" :disabled="item.disabled" :title="item.disabled ? item.reason : undefined" @mouseenter="hoverPanel(item.key)" @focus="focusCategory(item.key)" @click="activate(item.key)"><component :is="item.icon" :size="17" /><span class="composer-category-copy">{{ item.label }}<small v-if="item.disabled">{{ item.reason }}</small></span><component :is="item.key === 'knowledge' ? ArrowUpRight : ChevronRight" :size="14" /></button>
-        <button v-if="agent" type="button" role="menuitem" class="composer-add-category composer-add-settings" @click="action('agent-settings')"><Settings2 :size="17" /><span>{{ agentSettingsLabel || '写作设置' }}</span></button>
+        <button v-if="agent && showAgentSettings" type="button" role="menuitem" class="composer-add-category composer-add-settings" @click="action('agent-settings')"><Settings2 :size="17" /><span>{{ agentSettingsLabel || '写作设置' }}</span></button>
       </div>
       <section v-if="panel" class="composer-add-panel" role="dialog" :aria-label="titles[panel]">
         <header class="composer-add-panel-heading"><button type="button" class="composer-add-back" aria-label="返回添加菜单" @click="back"><ArrowLeft :size="16" /></button><strong>{{ titles[panel] }}</strong></header>
         <template v-if="panel === 'files'">
           <button type="button" class="composer-add-action" aria-label="从电脑上传" :disabled="!auth.can('files:write')" @click="action('upload')"><Upload :size="17" /><span>从电脑上传<small>选择本地文件</small></span></button>
           <button type="button" class="composer-add-action" aria-label="从文件空间选择" :disabled="!auth.can('files:read')" @click="action('pick-files')"><FolderOpen :size="17" /><span>从文件空间选择<small>使用已经上传的文件</small></span></button>
-          <p class="composer-add-note">每条消息最多 10 个文件，单个不超过 20 MiB。<strong v-if="!agent && mode === 'plan'">规划可读取所选个人文件，也可以仅保存到会话。</strong><strong v-else-if="!agent && askFilesEnabled">普通问答可根据所选文件回答，也可以仅保存到会话。</strong></p>
+          <p class="composer-add-note">每条消息最多 10 个文件，单个不超过 20 MiB。<strong v-if="!expertContext && mode === 'plan'">规划可读取所选个人文件，也可以仅保存到会话。</strong><strong v-else-if="!expertContext && askFilesEnabled">普通问答可根据所选文件回答，也可以仅保存到会话。</strong></p>
         </template>
         <ComposerModeOptions v-else-if="panel === 'mode'" :mode="mode" @select="chooseMode" />
         <template v-else-if="panel === 'agents'">
           <NInput v-model:value="agentSearch" clearable placeholder="搜索专家名称或用途" :input-props="{ 'aria-label': '搜索对话专家' }"><template #prefix><Search :size="14" /></template></NInput>
           <p v-if="agentError" class="composer-add-error" role="alert">{{ agentError }}<NButton text size="tiny" @click="loadAgents">重试</NButton></p>
           <NSpin :show="loadingAgents"><div class="composer-add-results" role="listbox" aria-label="可用专家">
-            <button v-for="item in filteredAgents" :key="item.key" type="button" role="option" :aria-label="`召唤${item.name}`" @click="chooseAgent(item.key)"><Bot :size="18" /><span><strong>{{ item.name }}</strong><small>{{ item.description }}</small></span><ChevronRight :size="14" /></button>
+            <button v-for="item in filteredAgents" :key="item.key" type="button" role="option" :aria-label="`召唤${item.name}`" @click="chooseAgent(item)"><Bot :size="18" /><span><strong>{{ item.name }}</strong><small>{{ item.description }}</small></span><ChevronRight :size="14" /></button>
             <p v-if="!filteredAgents.length && !loadingAgents && !agentError" class="composer-add-empty">{{ agentSearch ? '没有找到匹配的专家。' : '当前暂无可用专家。' }}</p>
           </div></NSpin>
           <p class="composer-add-note">选择后新建专家会话，保留当前输入，不自动运行。</p>
@@ -206,7 +208,7 @@ defineExpose({ focus: () => trigger.value?.focus() })
           <NInput v-model:value="skillSearch" clearable placeholder="搜索技能名称或用途" :input-props="{ 'aria-label': '搜索对话技能' }"><template #prefix><Search :size="14" /></template></NInput>
           <p v-if="optionsError" class="composer-add-error" role="alert">{{ optionsError }}<NButton text size="tiny" @click="emit('refresh-options')">重试</NButton></p>
           <NSpin :show="optionsLoading"><div class="composer-add-results" role="listbox" aria-label="可用技能">
-            <button v-for="item in filteredSkills" :key="item.id" type="button" role="option" :aria-selected="selectedSkill?.id === item.id" :disabled="!item.chat_available" :title="item.chat_unavailable_reason || item.description" @click="chooseSkill(item.id)"><Layers :size="18" /><span><strong>{{ item.name }}<em>v{{ item.version }}</em></strong><small>{{ item.chat_available ? item.description : item.chat_unavailable_reason }}</small></span><Check v-if="selectedSkill?.id === item.id" :size="15" /></button>
+            <button v-for="item in filteredSkills" :key="item.id" type="button" role="option" :aria-selected="selectedSkill?.id === item.id" :disabled="!item.chat_available" :title="item.chat_unavailable_reason || item.description" @click="chooseSkill(item.id)"><Layers :size="18" /><span><strong>{{ item.name }}<em>{{ item.release_no ? '发布 v' + item.release_no : 'v' + item.version }}</em></strong><small>{{ item.chat_available ? item.description : item.chat_unavailable_reason }}</small></span><Check v-if="selectedSkill?.id === item.id" :size="15" /></button>
             <p v-if="!filteredSkills.length && !optionsLoading && !optionsError" class="composer-add-empty">{{ skillSearch ? '没有找到匹配的技能。' : '当前暂无可用技能，请联系管理员检查启用状态与权限。' }}</p>
           </div></NSpin>
           <button type="button" class="composer-add-directory" @click="action('browse-skills')">浏览全部技能<ArrowUpRight :size="14" /></button>

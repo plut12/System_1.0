@@ -32,7 +32,7 @@ onMounted(load)
     <NInput v-model:value="query" autofocus clearable placeholder="搜索专家、技能或工具动作" />
     <NSpin :show="loading"><div class="turn-options">
       <button v-for="item in matches" :key="(item.selection.parent_id || '') + item.selection.kind + item.selection.key" type="button" :disabled="!!item.reason" @click="emit('select', item)">
-        <strong>{{ item.label }}</strong><small>{{ item.reason || labels[item.selection.kind] }}</small>
+        <strong>{{ item.label }}</strong><small>{{ item.reason || (item.releaseNo ? `发布 v${item.releaseNo}` : labels[item.selection.kind]) }}</small>
       </button>
       <p v-if="!loading && !matches.length">没有匹配的能力项</p>
       <p v-if="errors" role="alert">{{ errors }} <button type="button" @click="load">重试</button></p>

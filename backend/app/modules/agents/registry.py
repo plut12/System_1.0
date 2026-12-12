@@ -1,23 +1,18 @@
-"""定义内置专家的初始数据，并将执行器标识映射到实现及运行阶段名称。
+"""定义内置技能，并将专家执行器标识映射到实现及运行阶段名称。
 
 运行时的有效目录以 PostgreSQL 中的记录为准。
 """
 from dataclasses import dataclass
 
-from app.modules.agents.manuscript.contracts import LABELS, STEPS, VERSION_ID
+from app.modules.agents.manuscript.contracts import LABELS, STEPS
 from app.modules.academic.catalog import LABELS as ACADEMIC_LABELS, ROLES, TASKS
 
-CATALOG = [{
-    'key': 'manuscript', 'name': '文稿生成', 'subtitle': '从写作要求到完整文稿',
-    'version': '1.0', 'version_id': str(VERSION_ID), 'category': '内容创作', 'icon': 'file-pen',
-    'description': '梳理提纲、起草正文并审校修订，生成可编辑 DOCX 和 PDF。支持在会话中继续提出修改要求。',
-    'tags': ['报告与方案', '总结与发言稿', 'DOCX / PDF'],
-    'abilities': ['围绕目的、读者和参考材料规划提纲', '起草段落、列表与普通表格，检查逻辑和待核实内容', '接续上一轮终稿修订，并导出 DOCX 与 PDF'],
-    'steps': [{'key': name, 'label': LABELS[name]} for name in STEPS],
-    'examples': ['帮我写一份海工项目阶段工作总结，重点说明已完成事项、问题和下一阶段安排。',
-                 '根据我提供的事实材料，起草一份面向项目负责人的实施方案。',
-                 '帮我准备一篇简洁的项目汇报发言稿，缺少数据的地方标记待核实。'],
-}]
+ACADEMIC_AGENT_KEYS = tuple(value['executor'].replace('_', '-') for value in TASKS.values())
+RETIRED_BUILTIN_AGENT_KEYS = (
+    'manuscript', 'academic-proposal', 'academic-review', 'academic-paper',
+    'academic-grant', 'academic-revision',
+)
+
 
 @dataclass(frozen=True)
 class ExecutorSpec:
@@ -49,13 +44,6 @@ def stage_label(name: str) -> str:
     return LABELS.get(name, ACADEMIC_LABELS.get(name.split(':', 1)[0], name))
 
 
-ACADEMIC_AGENTS = [{
-    'key': value['executor'].replace('_', '-'), 'name': value['name'], 'executor_key': value['executor'],
-    'executor_version': 1, 'subtitle': '模板、材料与证据驱动的学术创作', 'category': '学术创作', 'icon': 'file-pen',
-    'description': value['description'], 'instructions': value['description'] + '缺少的证据明确标记，不能编造数据或引文。',
-    'tags': ['学术创作', '版本化模板', '证据核查'], 'abilities': [value['description'], '确认提纲后逐章生成，可锁定、修改并导出版本'],
-    'examples': ['基于我提供的真实资料，帮助我完成学术写作。'],
-} for value in TASKS.values()]
 SKILL_SEEDS = [
     {'key': 'manuscript-plan', 'name': '文稿提纲规划', 'stage': 'planning', 'description': '整理写作目标、读者和证据，规划文稿章节。',
      'instructions': '围绕写作目的、读者和参考事实组织提纲，确保各章节职责清晰，避免重复。'},

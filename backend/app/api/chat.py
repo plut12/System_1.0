@@ -15,19 +15,21 @@ from app.core.errors import fail
 from app.core.config import get_settings
 from app.core.secrets import decrypt_api_key
 from app.integrations.models import ModelConnection
+from app.models.catalog import Agent
 from app.models.entities import Conversation, FileAsset, Message, MessageAttachment, ModelConfig
 from app.schemas import ChatRunIn, ConversationCreate, ConversationIn, ConversationModelIn, ConversationModeIn, ConversationSkillIn, MessageIn, MessageFeedbackIn
 from app.services.audit import audit
 from app.services.context_builder import validate_question
 from app.services.personal_memory import conversation_state
 from app.services.chat_runs import acquire_run, public_message, public_details, release_run, request_cancel, start_run, run_is_active
-from app.services import ask_files, chat_modes, chat_skills
+from app.services import ask_files, chat_modes, chat_skills, skill_market
 from app.services import message_feedback
 from app.schemas import PromptEnhanceIn
 from app.services import prompt_enhancement
 from app.models.tasks import TaskRun
 from app.schemas import ConversationKnowledgeIn
 from app.modules.base import ExecutionScope
+from app.modules.agents.registry import ACADEMIC_AGENT_KEYS
 from app.modules.rag import catalog as knowledge
 from app.models.knowledge import KnowledgeBase
 from app.services.authorization import fresh_actor
@@ -62,7 +64,8 @@ def own_conversation(db, ctx, conversation_id):
 def conversation_dict(item, workspace=None):
     return {"id": item.id, "title": item.title, "created_at": item.created_at, "updated_at": item.updated_at,
             "model_config_id": item.model_config_id, 'agent_key': item.agent_key, 'skill_id': item.skill_id,
-            'chat_mode': item.chat_mode, 'knowledge_base_ids': item.knowledge_base_ids,
+            'skill_release_id': item.skill_release_id,
+            'chat_mode': item.chat_mode, 'knowledge_base_ids': item.knowledge_base_ids, 'expert_release_id': item.expert_release_id,
             'permission_mode': item.permission_mode, 'permission_revision': item.permission_revision,
             'project_workspace_id': item.project_workspace_id, 'workspace_revision': item.workspace_revision,
             'project_workspace_name': workspace.name if workspace else None,
@@ -78,7 +81,12 @@ class WorkspaceBindingIn(BaseModel):
 
 def conversation_with_workspace(db, item):
     space = db.get(ProjectWorkspace, item.project_workspace_id) if item.project_workspace_id else None
-    return conversation_dict(item, space)
+    payload = conversation_dict(item, space)
+    if item.expert_release_id:
+        from app.models.catalog import ExpertRelease
+        from app.services.expert_releases import summary
+        payload['expert'] = summary(db.get(ExpertRelease, item.expert_release_id))
+    return payload
 
 
 class PermissionModeIn(BaseModel):
@@ -114,6 +122,12 @@ def set_execution_policy(body: OrganizationPolicyIn, request: Request, db: DB, c
     audit(db, ctx, request, 'execution.policy.update', 'organization', org.id,
           {'revision': org.execution_policy_revision, 'policy': org.execution_policy})
     return {'revision': org.execution_policy_revision, 'policy': org.execution_policy}
+
+
+@router.get('/permission-options')
+def permission_options(db: DB, ctx: CTX):
+    ctx = fresh_actor(db, ctx, 'chat:use', shared=True)
+    return execution_policy.choices(db, ctx.org_id, ctx.permissions)
 
 
 # 返回当前个人会话的权限模式、修订号，以及该用户实际可选的模式。
@@ -174,6 +188,7 @@ def message_dict(item, attachments, db=None, ctx=None):
         from app.modules.rag.history import sanitize
         details['rag'] = sanitize(db, knowledge_scope(ctx), details['rag'])
     return {"id": item.id, "role": item.role, "content": content,
+            "client_request_id": item.client_request_id,
             "created_at": item.created_at, "attachments": attachments,
             "status": item.status, "reply_to_id": item.reply_to_id, "run": details,
             **message_feedback.snapshot(item)}
@@ -196,7 +211,11 @@ def composer_options(db: DB, ctx: CTX):
     rows = db.scalars(select(ModelConfig).where(ModelConfig.org_id == ctx.org_id,
         ModelConfig.model_type == "chat", ModelConfig.is_enabled.is_(True)).order_by(
             ModelConfig.is_default.desc(), ModelConfig.created_at, ModelConfig.id))
-    return {"models": [model_option(item) for item in rows], 'ask_file_qa': get_settings().ask_file_qa_enabled and 'files:read' in ctx.permissions, 'knowledge_academic_handoff': get_settings().knowledge_academic_handoff_enabled, 'knowledge_plan_handoff': get_settings().knowledge_plan_handoff_enabled, 'skills': chat_skills.choices(db, ctx),
+    settings = get_settings()
+    academic_handoff = settings.knowledge_academic_handoff_enabled and bool(db.scalar(select(Agent.id).where(
+        Agent.org_id == ctx.org_id, Agent.key.in_(ACADEMIC_AGENT_KEYS), Agent.is_enabled,
+        Agent.deleted_at.is_(None)).limit(1)))
+    return {"models": [model_option(item) for item in rows], 'ask_file_qa': settings.ask_file_qa_enabled and 'files:read' in ctx.permissions, 'knowledge_academic_handoff': academic_handoff, 'knowledge_plan_handoff': settings.knowledge_plan_handoff_enabled, 'skills': chat_skills.choices(db, ctx),
             "knowledge": {"available": 'rag:read' in ctx.permissions, 'items': [knowledge.base_dict(db, knowledge_scope(ctx), kb)
                 for kb in db.scalars(select(KnowledgeBase).where(knowledge.readable(knowledge_scope(ctx))).order_by(KnowledgeBase.name))]
                 if 'rag:read' in ctx.permissions else []}, "max_attachments": 10,
@@ -283,6 +302,8 @@ def conversation_activities(db: DB, ctx: CTX, ids: list[UUID] = Query(default=[]
 @router.post("", status_code=201)
 def create_conversation(body: ConversationCreate, request: Request, db: DB, ctx: CTX):
     require(ctx, "chat:use")
+    if body.permission_mode == 'full_access':
+        ctx = fresh_actor(db, ctx, 'chat:use', shared=True)
     digest = None
     if body.client_request_id:
         payload = body.model_dump(mode='json', exclude_unset=True, exclude={'client_request_id'})
@@ -295,23 +316,30 @@ def create_conversation(body: ConversationCreate, request: Request, db: DB, ctx:
             if previous.create_request_digest != digest or previous.archived_at:
                 fail(409, 'CONVERSATION_REQUEST_CONFLICT', '创建请求已用于其他参数或已归档的会话')
             return conversation_with_workspace(db, previous)
+    if body.permission_mode == 'full_access':
+        execution_policy.check_mode_choice(db, ctx, body.permission_mode, body.acknowledged)
     space = project_workspaces.lock_space(db, ctx.org_id, ctx.member.id, body.project_workspace_id, active=True) if body.project_workspace_id else None
+    release = None
     if body.agent_key:
         require(ctx, 'agents:use')
         from app.services import definition_catalog as definitions
+        from app.services import expert_releases
         definition = definitions.by_key(db, ctx.org_id, body.agent_key)
-        definitions.snapshot(db, definition, ctx.permissions)
+        release, _ = expert_releases.launch(db, ctx, definition, body.expected_expert_release_id, lock=True)
     model_id = body.model_config_id
     if "model_config_id" not in body.model_fields_set:
         model_id = db.scalar(select(ModelConfig.id).where(ModelConfig.org_id == ctx.org_id,
             ModelConfig.model_type == "chat", ModelConfig.is_enabled.is_(True), ModelConfig.is_default.is_(True)))
     usable_model(db, ctx, model_id)
-    if body.skill_id:
-        chat_skills.resolve(db, ctx, body.skill_id, visible=True)
+    skill = chat_skills.resolve(db, ctx, body.skill_id, visible=True, release_id=body.skill_release_id,
+                               version=body.skill_version, mode=body.chat_mode) if body.skill_id else None
     if body.knowledge_base_ids:
         knowledge.selected(db, knowledge_scope(ctx), body.knowledge_base_ids)
     item = Conversation(org_id=ctx.org_id, owner_id=ctx.member.id, title=body.title, model_config_id=model_id,
                         agent_key=body.agent_key, skill_id=body.skill_id, chat_mode=body.chat_mode,
+                        skill_release_id=UUID(skill['release_id']) if skill and skill.get('release_id') else None,
+                        expert_release_id=release.id if release else None,
+                        permission_mode=body.permission_mode, permission_revision=int(body.permission_mode == 'full_access'),
                         knowledge_base_ids=[str(ident) for ident in body.knowledge_base_ids],
                         project_workspace_id=body.project_workspace_id, create_request_id=body.client_request_id,
                         create_request_digest=digest)
@@ -319,8 +347,12 @@ def create_conversation(body: ConversationCreate, request: Request, db: DB, ctx:
         space.last_used_at = datetime.now(UTC)
     db.add(item)
     db.flush()
-    audit(db, ctx, request, "conversation.create", "conversation", item.id)
-    return conversation_dict(item, space)
+    audit(db, ctx, request, "conversation.create", "conversation", item.id,
+          {'expert_release_id': str(release.id)} if release else None)
+    if body.permission_mode == 'full_access':
+        audit(db, ctx, request, 'conversation.permission_mode', 'conversation', item.id,
+              {'permission_mode': item.permission_mode, 'permission_revision': item.permission_revision})
+    return conversation_with_workspace(db, item)
 
 
 # 返回本人会话及当前模型、技能选择，失效选择会带出不可用状态。
@@ -328,6 +360,8 @@ def create_conversation(body: ConversationCreate, request: Request, db: DB, ctx:
 def get_conversation(conversation_id: UUID, db: DB, ctx: CTX):
     require(ctx, "chat:use")
     item = own_conversation(db, ctx, conversation_id)
+    has_messages = db.scalar(select(select(Message.id).where(
+        Message.org_id == ctx.org_id, Message.conversation_id == item.id).exists()))
     selected = db.get(ModelConfig, item.model_config_id) if item.model_config_id else None
     origin = None
     if item.agent_key:
@@ -336,8 +370,17 @@ def get_conversation(conversation_id: UUID, db: DB, ctx: CTX):
         if first and first.get('workspace_request'):
             origin = first.get('source_conversation_id')
     return {**conversation_with_workspace(db, item), "selected_model": model_option(selected) if selected else None,
-            'selected_skill': chat_skills.selection(db, ctx, item.skill_id),
+            'selected_skill': chat_skills.selection(db, ctx, item.skill_id, item.skill_release_id), 'has_messages': has_messages,
             **({'source_conversation_id': origin} if origin else {})}
+
+
+@router.get('/{conversation_id}/reference-files')
+def reference_files(conversation_id: UUID, db: DB, ctx: CTX, q: str = Query('', max_length=200),
+                    page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=100)):
+    require(ctx, 'chat:use')
+    require(ctx, 'files:read')
+    item = own_conversation(db, ctx, conversation_id)
+    return conversation_workspaces.reference_files(db, ctx, item, q, page, page_size)
 
 
 @router.get('/{conversation_id}/workspace-artifacts')
@@ -372,6 +415,10 @@ def select_mode(conversation_id: UUID, body: ConversationModeIn, request: Reques
         fail(409, 'AGENT_CONVERSATION', '专家会话使用其自己的执行流程，请在普通对话切换模式')
     if body.chat_mode == 'plan' and item.knowledge_base_ids:
         fail(409, 'KNOWLEDGE_ASK_ONLY', '请先取消知识库选择，再切换规划模式')
+    if body.chat_mode == 'ask' and item.skill_id:
+        from app.modules.skills.guided import is_guided
+        if is_guided(chat_skills.selection(db, ctx, item.skill_id, item.skill_release_id)):
+            fail(409, 'SKILL_MODE_REQUIRED', '请先移除会话默认的工具型技能，再切换为普通问答')
     cutoff = datetime.now(UTC) - timedelta(seconds=get_settings().chat_request_timeout_seconds + 30)
     if db.scalar(select(Message.id).where(Message.org_id == ctx.org_id, Message.conversation_id == item.id,
             Message.status == 'streaming', Message.created_at > cutoff).limit(1)):
@@ -415,9 +462,6 @@ def select_skill(conversation_id: UUID, body: ConversationSkillIn, request: Requ
     item = own_conversation(db, ctx, conversation_id)
     if item.agent_key:
         fail(409, 'AGENT_CONVERSATION', 'Agent 会话使用其自己的技能流程，请在普通对话选择 Skill')
-    skill = chat_skills.resolve(db, ctx, body.skill_id, visible=body.skill_id != item.skill_id) if body.skill_id else None
-    if skill and body.skill_version is not None and body.skill_version != skill.version:
-        fail(409, 'SKILL_VERSION_CHANGED', 'Skill 已更新，请刷新技能列表后选择')
     db.refresh(item, with_for_update=True)
     no_active_task(db, ctx, item.id)
     if item.archived_at:
@@ -426,12 +470,18 @@ def select_skill(conversation_id: UUID, body: ConversationSkillIn, request: Requ
     if db.scalar(select(Message.id).where(Message.org_id == ctx.org_id, Message.conversation_id == item.id,
             Message.status == 'streaming', Message.created_at > cutoff).limit(1)):
         fail(409, 'CHAT_RUNNING', '请停止当前回答或等待完成后再切换 Skill')
-    item.skill_id = skill.id if skill else None
+    same_binding = body.skill_id == item.skill_id and body.skill_release_id == item.skill_release_id
+    skill = chat_skills.resolve(db, ctx, body.skill_id, visible=not same_binding,
+        release_id=body.skill_release_id, pinned=same_binding, version=body.skill_version, mode=item.chat_mode) if body.skill_id else None
+    item.skill_id = body.skill_id
+    item.skill_release_id = UUID(skill['release_id']) if skill and skill.get('release_id') else None
     item.updated_at = datetime.now(UTC)
     audit(db, ctx, request, 'conversation.skill', 'conversation', item.id,
-          {'skill_id': str(skill.id) if skill else None, 'skill_version': skill.version if skill else None})
+          {'skill_id': skill['id'] if skill else None, 'skill_version': skill['version'] if skill else None,
+           'skill_release_id': skill.get('release_id') if skill else None})
     db.flush()
-    return {**conversation_with_workspace(db, item), 'selected_skill': chat_skills.selection(db, ctx, item.skill_id)}
+    return {**conversation_with_workspace(db, item),
+            'selected_skill': chat_skills.selection(db, ctx, item.skill_id, item.skill_release_id)}
 
 
 # 先锁模型再锁会话保存选择，保持与配置删除一致的锁顺序。
@@ -470,6 +520,10 @@ def rename_conversation(conversation_id: UUID, body: ConversationIn, request: Re
 def archive_conversation(conversation_id: UUID, request: Request, db: DB, ctx: CTX):
     require(ctx, "chat:use")
     item = own_conversation(db, ctx, conversation_id)
+    db.refresh(item, with_for_update=True)
+    if item.archived_at:
+        return {"ok": True}
+    execution_policy.assert_idle(db, ctx, item, operation='归档会话')
     item.archived_at = datetime.now(UTC)
     audit(db, ctx, request, "conversation.archive", "conversation", item.id)
     return {"ok": True}
@@ -641,7 +695,7 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
     require(ctx, "chat:use")
     conversation = own_conversation(db, ctx, conversation_id)
     turn_digest = None
-    if body.selection or body.expected_workspace_revision is not None:
+    if body.selection or body.expected_workspace_revision is not None or body.skill_release_id or body.retry_from_assistant_message_id:
         key = f'ask:{ctx.member.id}:{conversation_id}:{body.client_request_id}'
         db.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))'), {'key': key})
         turn_digest = hashlib.sha256(body.model_dump_json(exclude_none=True).encode()).hexdigest()
@@ -677,8 +731,9 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
         fail(409, 'CHAT_MODE_CHANGED', '会话模式已变化，请刷新后重新发送')
     mode_snapshot = chat_modes.freeze(selected_mode)
     selected_skill_id = conversation.skill_id
+    selected_release_id = conversation.skill_release_id
     selection = body.selection
-    if body.user_message_id:
+    if body.user_message_id and not body.retry_from_assistant_message_id:
         previous = db.scalar(select(Message).where(Message.org_id == ctx.org_id, Message.conversation_id == conversation.id,
             Message.id == body.user_message_id, Message.role == 'user'))
         if previous and (old := (previous.run_details or {}).get('_turn_skill')):
@@ -686,16 +741,25 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
             selection = TurnSelection.model_validate(old)
     if 'skill_id' in body.model_fields_set and body.skill_id != selected_skill_id:
         fail(409, 'SKILL_CHANGED', '会话所选 Skill 已变化，请刷新后重新发送')
-    if selection:
+    if body.retry_from_assistant_message_id:
+        origin = db.scalar(select(Message).where(Message.org_id == ctx.org_id, Message.conversation_id == conversation.id,
+            Message.id == body.retry_from_assistant_message_id, Message.role == 'assistant',
+            Message.reply_to_id == body.user_message_id, Message.status != 'streaming'))
+        if not origin or (origin.run_details or {}).get('task_run_id'):
+            fail(404, 'NOT_FOUND', '原问答运行不存在')
+        skill_snapshot = (origin.run_details or {}).get('_skill_snapshot')
+        if skill_snapshot:
+            chat_skills.require_snapshot(db, ctx.org_id, skill_snapshot, ctx.permissions)
+    elif selection:
         if selection.kind not in {'review', 'skill'} or not selection.definition_id or selection.source_message_id:
             fail(422, 'CAPABILITY_INPUT', '此入口仅支持文本技能')
         from app.modules.agents.turn_capabilities import resolve_method
-        skill = resolve_method(db, ctx, selection)
+        skill_snapshot = resolve_method(db, ctx, selection)
     else:
-        skill = chat_skills.resolve(db, ctx, selected_skill_id) if selected_skill_id else None
-    if not selection and skill and body.skill_version is not None and body.skill_version != skill.version:
-        fail(409, 'SKILL_VERSION_CHANGED', 'Skill 已更新，请刷新会话确认新版本后重新发送')
-    skill_snapshot = chat_skills.freeze(skill) if skill else None
+        skill_snapshot = chat_skills.resolve(db, ctx, selected_skill_id, release_id=selected_release_id,
+            pinned=True, version=body.skill_version) if selected_skill_id else None
+        if body.skill_release_id and (not skill_snapshot or skill_snapshot.get('release_id') != str(body.skill_release_id)):
+            fail(409, 'SKILL_VERSION_CHANGED', '会话技能发布版本已变化，请重新确认后提交')
     preamble = chat_skills.preamble(skill_snapshot) + chat_modes.preamble(mode_snapshot)
     try:
         key = decrypt_api_key(model.api_key_encrypted, model.org_id, model.id) if model.api_key_encrypted else ''
@@ -714,7 +778,7 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
             fail(404, 'NOT_FOUND', '会话已归档')
         if conversation.model_config_id != model.id:
             fail(409, 'MODEL_CHANGED', '会话模型已发生变化，请重新发送')
-        if conversation.skill_id != selected_skill_id:
+        if conversation.skill_id != selected_skill_id or conversation.skill_release_id != selected_release_id:
             fail(409, 'SKILL_CHANGED', '会话所选 Skill 已变化，请重新发送')
         if conversation.chat_mode != selected_mode:
             fail(409, 'CHAT_MODE_CHANGED', '会话模式已变化，请刷新后重新发送')
@@ -756,10 +820,13 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
             if body.attachment_ids:
                 if len(set(body.attachment_ids)) != len(body.attachment_ids):
                     fail(422, 'DUPLICATE_ATTACHMENT', '同一文件请只选择一次')
-                bound = ask_files.bind(db, ctx, body.attachment_ids, body.attachment_entry_ids)
+                bound = ask_files.bind(db, ctx, body.attachment_ids, body.attachment_entry_ids,
+                                       workspace_id=conversation.project_workspace_id)
                 user.run_details = {'_ask_file_inputs': bound}
             if selection:
                 user.run_details = {**(user.run_details or {}), '_turn_skill': selection.model_dump(mode='json', exclude_none=True)}
+            if skill_snapshot:
+                user.run_details = {**(user.run_details or {}), 'skill': chat_skills.public_snapshot(skill_snapshot)}
             db.add(user)
             db.flush()
             db.add_all([MessageAttachment(org_id=ctx.org_id, message_id=user.id, file_id=UUID(r['id']), position=i)
@@ -802,11 +869,12 @@ def run(conversation_id: UUID, body: ChatRunIn, request: Request, db: DB, ctx: C
         if bound:
             assistant.run_details = {**assistant.run_details, '_ask_files': bound}
         if skill_snapshot:
+            skill_market.count(db, ctx.org_id, UUID(skill_snapshot['id']), 'uses')
             assistant.run_details = {**assistant.run_details, 'skill': chat_skills.public_snapshot(skill_snapshot),
                                      '_skill_snapshot': skill_snapshot}
             if selection:
                 assistant.run_details = {**assistant.run_details, 'capability': {
-                    **selection.model_dump(mode='json', exclude_none=True), 'name': skill.name}}
+                **selection.model_dump(mode='json', exclude_none=True), 'name': skill_snapshot['name']}}
         conversation.updated_at = datetime.now(UTC)
         if conversation.title == '新会话':
             conversation.title = user.content[:32]

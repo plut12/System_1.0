@@ -4,7 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NForm, NFormItem, NInput, NInputNumber, NSelect, useMessage } from 'naive-ui'
 import { FilePenLine, FileDown, Plus, RefreshCw, Square, Check, Circle, LoaderCircle } from 'lucide-vue-next'
-import { authorizedFetch, formatTime, formatBytes } from '../../api/client'
+import { ApiError, authorizedFetch, formatTime, formatBytes } from '../../api/client'
 import { agentEvents, generateManuscript, manuscriptOptions, manuscriptHistory, manuscriptDetail, retryManuscript, stopManuscript, type ManuscriptBrief, type ManuscriptOptions, type ManuscriptRun } from '../../api/agents'
 import MarkdownReply from '../../components/MarkdownReply.vue'
 
@@ -18,6 +18,7 @@ const toneOptions = [{ value: 'formal', label: '正式严谨' }, { value: 'conci
 const modelOptions = computed(() => options.value?.models.map(/** 更新同用途默认模型的展示状态，其他用途的默认项保持各自独立。 */ m => ({ value: m.id, label: m.name + (m.is_default ? ' · 默认' : '') })) || [])
 /** active: 判断当前选中运行是否仍处于排队或执行阶段。 */
 const active = computed(() => selected.value && ['queued', 'running'].includes(selected.value.status))
+const showWritingForm = computed(() => !!options.value && !options.value.agent_retired)
 /** canSubmit: 综合导出就绪、模型、必填输入和活动任务状态决定能否提交。 */
 const canSubmit = computed(() => !!options.value?.can_create && options.value.export_ready && !!form.value.model_config_id && !!form.value.title.trim() && !!form.value.requirements.trim())
 let controller: AbortController | null = null, sequence = 0, generation = 0, timer: ReturnType<typeof setInterval> | null = null
@@ -31,8 +32,12 @@ async function loadHistory() {
 /** 重新读取文稿选项、可用模型和能力状态，不自行假定 Worker 已上线。 */
 async function refresh() {
   try {
-    options.value = await manuscriptOptions()
-    if (!form.value.model_config_id) form.value.model_config_id = options.value.models[0]?.id || ''
+    try { options.value = await manuscriptOptions() }
+    catch (e) {
+      if (!(e instanceof ApiError && e.code === 'AGENT_UNAVAILABLE')) throw e
+      options.value = null
+    }
+    if (!form.value.model_config_id) form.value.model_config_id = options.value?.models[0]?.id || ''
     page.value = 1; await loadHistory()
     if (selected.value) selected.value = await manuscriptDetail(selected.value.run_id)
   } catch (e) { error.value = (e as Error).message }
@@ -139,13 +144,13 @@ onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并�
 
 <template>
   <section class="agent-page">
-    <header class="agent-heading"><div class="agent-heading-title"><FilePenLine :size="26" /><div><h1>文稿生成</h1><p>从写作要求到完整文稿，导出可编辑 DOCX 与 PDF。</p></div></div><NButton @click="choose()"><Plus :size="16" /> 新建文稿</NButton></header>
+    <header class="agent-heading"><div class="agent-heading-title"><FilePenLine :size="26" /><div><h1>{{ showWritingForm ? '文稿生成' : '历史文稿' }}</h1><p v-if="showWritingForm">从写作要求到完整文稿，导出可编辑 DOCX 与 PDF。</p></div></div><NButton v-if="showWritingForm" @click="choose()"><Plus :size="16" /> 新建文稿</NButton></header>
     <div v-if="error" role="alert" class="agent-error">{{ error }}</div>
-    <nav class="agent-mobile-tabs" aria-label="写作面板"><button :class="{ active: mobileTab === 'brief' }" @click="mobileTab = 'brief'">写作要求</button><button :class="{ active: mobileTab === 'result' }" @click="mobileTab = 'result'">文稿与进度</button></nav>
+    <nav class="agent-mobile-tabs" aria-label="文稿面板"><button :class="{ active: mobileTab === 'brief' }" @click="mobileTab = 'brief'">{{ showWritingForm ? '写作要求' : '我的文稿' }}</button><button :class="{ active: mobileTab === 'result' }" @click="mobileTab = 'result'">文稿与进度</button></nav>
     <div class="agent-workspace">
       <aside class="agent-brief" :class="{ 'mobile-hidden': mobileTab !== 'brief' }">
-        <div class="agent-form-title"><h2>写作要求</h2><span>仅自己可见</span></div>
-        <NForm label-placement="top" @submit.prevent="submit">
+        <div v-if="showWritingForm" class="agent-form-title"><h2>写作要求</h2><span>仅自己可见</span></div>
+        <NForm v-if="showWritingForm" label-placement="top" @submit.prevent="submit">
           <NFormItem label="文稿标题" required><NInput v-model:value="form.title" placeholder="例如 项目阶段工作总结" :maxlength="120" :input-props="{ 'aria-label': '文稿标题' }" /></NFormItem>
           <div class="agent-field-pair"><NFormItem label="文稿类型"><NSelect v-model:value="form.kind" :options="options?.kinds || []" :input-props="{ role: 'combobox', 'aria-label': '文稿类型' }" filterable /></NFormItem><NFormItem label="表达风格"><NSelect v-model:value="form.tone" :options="toneOptions" :input-props="{ role: 'combobox', 'aria-label': '表达风格' }" filterable /></NFormItem></div>
           <NFormItem label="写作要求" required><NInput v-model:value="form.requirements" type="textarea" placeholder="说明写作目的、重点内容、结构要求和应避免的内容。" :autosize="{ minRows: 4, maxRows: 10 }" :maxlength="6000" show-count :input-props="{ 'aria-label': '写作要求' }" /></NFormItem>
@@ -167,10 +172,10 @@ onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并�
           <p v-if="active || streamNote" class="agent-progress" role="status">{{ streamNote || selected.stage_label }}<span v-if="active">可离开页面，稍后从“我的文稿”继续查看。</span></p>
           <div v-if="selected.error_message" role="alert" class="agent-error">{{ selected.error_message }}</div>
           <details v-if="selected.review?.length" class="agent-review"><summary>审校提示（{{ selected.review.length }}）</summary><ul><li v-for="(note, index) in selected.review" :key="index">{{ note }}</li></ul></details>
-          <article class="agent-paper" :aria-busy="!!active"><MarkdownReply v-if="selected.document_markdown" :content="selected.document_markdown" /><div v-else class="agent-paper-wait"><FilePenLine :size="36" /><h2>{{ active ? '正在准备文稿' : '暂无正文' }}</h2><p>{{ active ? '提纲与正文通过检查后，将在这里呈现。' : '可查看任务状态，或重新提交写作要求。' }}</p><ul v-if="selected.outline"><li v-for="(line, index) in selected.outline.sections" :key="index">{{ line }}</li></ul></div></article>
+          <article class="agent-paper" :aria-busy="!!active"><MarkdownReply v-if="selected.document_markdown" :content="selected.document_markdown" /><div v-else class="agent-paper-wait"><FilePenLine :size="36" /><h2>{{ active ? '正在准备文稿' : '暂无正文' }}</h2><p>{{ active ? '提纲与正文通过检查后，将在这里呈现。' : '可查看已保存的任务状态和提纲。' }}</p><ul v-if="selected.outline"><li v-for="(line, index) in selected.outline.sections" :key="index">{{ line }}</li></ul></div></article>
           <p class="agent-result-hint">{{ selected.status === 'completed' ? 'DOCX 和 PDF 使用同一份终稿生成；正式使用前请核验内容。' : '预览会在各阶段完成后更新，最终导出以审校后的正文为准。' }}</p>
         </template>
-        <div v-else class="agent-empty"><div class="agent-empty-sheet"><FilePenLine :size="42" /><span /><span /><span /></div><h2>{{ loading ? '正在读取文稿' : '让一段想法，成为完整文稿' }}</h2><p>填写写作要求，Agent 将整理提纲、起草正文并审校，<br class="agent-desktop-break" />最后生成 DOCX 与 PDF。</p><div class="agent-format-labels"><span>报告与方案</span><span>总结与发言稿</span><span>文章与备忘录</span></div></div>
+        <div v-else class="agent-empty"><div class="agent-empty-sheet"><FilePenLine :size="42" /><span /><span /><span /></div><h2>{{ loading ? '正在读取文稿' : showWritingForm ? '让一段想法，成为完整文稿' : '请选择一份历史文稿' }}</h2><p v-if="showWritingForm">填写写作要求，Agent 将整理提纲、起草正文并审校，<br class="agent-desktop-break" />最后生成 DOCX 与 PDF。</p><div v-if="showWritingForm" class="agent-format-labels"><span>报告与方案</span><span>总结与发言稿</span><span>文章与备忘录</span></div></div>
       </section>
     </div>
   </section>

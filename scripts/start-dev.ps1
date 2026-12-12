@@ -41,7 +41,13 @@ try {
             throw "端口 $servicePort 已被占用；请先确认现有进程，脚本不会停止其他服务。"
         }
     }
-    $api = Start-Process -FilePath $venvPython -ArgumentList @('-m','uvicorn','app.main:app','--host','127.0.0.1','--port','18000') -WorkingDirectory $backendPath -WindowStyle Hidden -RedirectStandardOutput (Join-Path $artifactPath 'api.stdout.log') -RedirectStandardError (Join-Path $artifactPath 'api.stderr.log') -PassThru
+    $previousDesktopSetting = $env:LOCAL_DESKTOP_ENABLED
+    try {
+        $env:LOCAL_DESKTOP_ENABLED = 'true'
+        $api = Start-Process -FilePath $venvPython -ArgumentList @('-m','uvicorn','app.main:app','--host','127.0.0.1','--port','18000','--no-proxy-headers') -WorkingDirectory $backendPath -WindowStyle Hidden -RedirectStandardOutput (Join-Path $artifactPath 'api.stdout.log') -RedirectStandardError (Join-Path $artifactPath 'api.stderr.log') -PassThru
+    } finally {
+        $env:LOCAL_DESKTOP_ENABLED = $previousDesktopSetting
+    }
     $started += @{name='api';pid=$api.Id}
     ConvertTo-Json -InputObject @($started) | Set-Content -LiteralPath (Join-Path $artifactPath 'dev-processes.json') -Encoding UTF8
     $vitePath = Join-Path $workspaceRoot 'frontend\node_modules\vite\bin\vite.js'

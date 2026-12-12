@@ -31,7 +31,10 @@ export interface WorkspaceEntry {
 export interface WorkspaceHost {
   selection: ComputedRef<WorkspaceChoice | null>
   conversation: ComputedRef<Conversation | null>
+  showSelector: ComputedRef<boolean>
   showFilesRequest: ComputedRef<number>
+  markSubmitted: (conversationId: string) => void
+  markSubmissionFailed: (conversationId: string) => void
   selectDraft: (choice: WorkspaceChoice | null) => void
   rebind: (choice: WorkspaceChoice | null, artifacts: string[]) => Promise<void>
 }
@@ -47,10 +50,36 @@ export const listEntries = (
   id: string,
   params: { parent_id?: string; q?: string; artifacts?: boolean; page: number },
 ) => api<Page<WorkspaceEntry>>('/workspaces/' + id + '/entries?' + queryString({ ...params, page_size: 30 }))
-export const createSpace = (name: string, requestId: string) =>
+export const createSpace = (name: string, requestId: string, directorySource: 'managed' | 'browser' = 'managed') =>
   api<Workspace>('/workspaces', {
     method: 'POST',
-    body: JSON.stringify({ name, client_request_id: requestId }),
+    body: JSON.stringify({ name, client_request_id: requestId, directory_source: directorySource }),
+  })
+
+export const getWorkspaceDesktop = (signal: AbortSignal) =>
+  api<{ available: boolean; base_path?: string | null }>('/workspaces/local-desktop', { signal })
+
+export interface WorkspaceFolder {
+  status: 'bound' | 'unbound' | 'missing' | 'unavailable'
+  path?: string
+  source?: 'browser' | 'connector' | 'unknown' | 'managed' | 'chosen'
+}
+export const getWorkspaceFolder = (id: string, signal?: AbortSignal) =>
+  api<WorkspaceFolder>(`/workspaces/${encodeURIComponent(id)}/local-folder`, { signal, cache: 'no-store' })
+export const pickWorkspaceFolder = (requestId: string, signal: AbortSignal) =>
+  api<{ status: 'selected'; space: Workspace } | { status: 'cancelled' }>('/workspaces/pick-local-folder', {
+    method: 'POST', body: JSON.stringify({ client_request_id: requestId }), signal,
+  })
+
+export interface OpenFolderResult {
+  status: 'opened' | 'needs_binding' | 'cancelled'
+  source?: WorkspaceFolder['source']
+  reason?: 'missing' | 'unbound'
+}
+export const openWorkspaceFolder = (id: string, browserFolder: string | undefined,
+  action: 'choose' | 'create' | undefined, signal: AbortSignal) =>
+  api<OpenFolderResult>(`/workspaces/${encodeURIComponent(id)}/open-local-folder`, {
+    method: 'POST', body: JSON.stringify({ browser_folder: browserFolder, action }), signal,
   })
 export const editSpace = (space: Workspace, update: { name?: string; archived?: boolean }) =>
   api<Workspace>('/workspaces/' + space.id, {

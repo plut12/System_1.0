@@ -26,7 +26,18 @@
 .capability-categories > button:hover { background:var(--surface-hover); color:var(--accent); }
 .capability-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px; }
 .capability-tile { position:relative; display:flex; flex-direction:column; min-width:0; padding:22px; border:1px solid var(--border-soft); border-radius:17px; background:var(--surface); }
-.capability-tile:hover { border-color:var(--border-accent); background:var(--surface-sunken); }
+.capability-tile:not(.catalog-detail-tile):hover { border-color:var(--border-accent); background:var(--surface-sunken); }
+.catalog-detail-tile { padding:0; border:0; background:transparent; }
+.catalog-detail-card {
+  display:flex; flex:1; flex-direction:column; align-items:stretch; width:100%; min-width:0; padding:22px;
+  border:1px solid var(--border-soft); border-radius:inherit; background:var(--surface);
+  text-align:left; color:inherit; font:inherit; cursor:pointer;
+}
+.catalog-detail-heading { display:flex; align-items:flex-start; gap:13px; min-width:0; min-height:64px; }
+.catalog-detail-tile:hover .catalog-detail-card, .catalog-detail-card:focus-visible {
+  border-color:var(--border-accent); background:var(--surface-sunken);
+}
+.catalog-detail-card:active { background:var(--surface-hover); }
 .capability-grid .capability-card { display:flex; align-items:flex-start; gap:13px; width:100%; min-width:0; min-height:64px; padding:0 21px 0 0; text-align:left; border:0; border-radius:0; background:transparent; color:inherit; box-shadow:none; cursor:pointer; font:inherit; }
 .capability-grid .capability-card:hover { background:transparent; box-shadow:none; transform:none; }
 .capability-avatar { display:flex; align-items:center; justify-content:center; flex-shrink:0; width:47px; height:47px; border-radius:14px; color:var(--accent); background:var(--accent-soft); }
@@ -38,10 +49,12 @@
 .capability-card-copy { flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
 .capability-card-copy > strong { display:block; font-size:15px; font-weight:600; line-height:1.6; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:var(--text-primary); }
 .capability-card-description { font-size:12px; color:var(--text-secondary); line-height:1.75; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-.catalog-add-button { position:absolute; top:21px; right:16px; display:flex; align-items:center; justify-content:center; width:25px; height:25px; padding:0; border:0; border-radius:7px; background:var(--surface-raised); color:var(--text-secondary); cursor:pointer; }
-.catalog-add-button.saved { color:var(--success); background:var(--success-soft); }
-.catalog-add-button:hover { background:var(--surface-hover); color:var(--accent); }
-.catalog-add-button:disabled { cursor:progress; opacity:.6; }
+.catalog-card-actions { position:absolute; top:21px; right:16px; display:flex; align-items:center; gap:6px; pointer-events:none; }
+.catalog-card-actions > button { pointer-events:auto; }
+.catalog-summon-button { display:inline-flex; align-items:center; justify-content:center; width:44px; min-height:25px; padding:0; border:1px solid var(--border-accent); border-radius:7px; background:var(--accent-soft); color:var(--accent); font:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+.catalog-summon-button:hover { background:var(--surface-hover); }
+.capability-tile-summon { --summon-title-inset:44px; }
+.capability-tile-summon .capability-card-copy > strong { padding-inline-end:var(--summon-title-inset); }
 .catalog-card-tags { display:flex; flex-wrap:wrap; gap:5px; margin-top:17px; }
 .catalog-card-tags > span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; padding:2px 6px; border-radius:4px; color:var(--text-muted); background:var(--surface-raised); }
 .catalog-card-footer { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-top:auto; padding-top:15px; font-size:10px; color:var(--text-muted); }
@@ -54,10 +67,42 @@
 .catalog-directory-note button { display:inline-flex; gap:4px; align-items:center; color:var(--accent); background:transparent; border:0; font:inherit; cursor:pointer; }
 .catalog-skill-instructions { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--text-secondary); font-size:13px; line-height:1.9; max-height:260px; overflow-y:auto; }
 .catalog-tool-state { display:flex; align-items:center; gap:6px; color:var(--success); font-size:13px; }
-.catalog-skill-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
-.catalog-detail-save { margin-top:16px; }
-.capability-tabs > button:focus-visible, .capability-categories > button:focus-visible, .capability-card:focus-visible, .catalog-add-button:focus-visible, .catalog-view-tabs button:focus-visible, .catalog-sort select:focus-visible, .catalog-directory-note button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:4px; }
+.skill-featured { margin-bottom:26px; }
+.skill-featured-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.skill-featured-card { border-radius:14px; padding:17px 19px; background:var(--surface-sunken); }
+.skill-featured-card .catalog-detail-heading { min-height:0; align-items:center; }
+.skill-featured button .n-button__content { gap:7px; }
+.skill-market-heading { margin:0; font-size:17px; font-weight:650; }
+.skill-market-tabs { flex-wrap:wrap; }
+.skill-market-add .catalog-summon-button { width:27px; }
+.capability-skills:has(.skill-market-add) .catalog-detail-heading strong { padding-inline-end:18px; }
+.skill-market-filters, .skill-market-pages, .skill-market-actions { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.skill-market-filters { margin:14px 0 19px; }
+.skill-market-filters select { max-width:210px; }
+.skill-market-pages { justify-content:center; margin-top:22px; }
+.skill-market-pages > span, .skill-market-meta { color:var(--text-muted); font-size:12px; }
+.skill-market-detail { display:grid; gap:12px; color:var(--text-secondary); overflow-wrap:anywhere; }
+.skill-market-detail p, .skill-market-detail ul { margin:0; }
+.skill-market-detail ul { padding-inline-start:20px; }
+.skill-market-preview { display:grid; gap:8px; padding:12px; border:1px solid var(--border-soft); border-radius:10px; }
+.skill-market-preview code { white-space:normal; overflow-wrap:anywhere; }
+.skill-market-actions { justify-content:flex-end; }
+.skill-market-actions a { color:var(--accent); }
+.skill-suite-section:has(h2) { margin-top:20px; }
+.skill-suite-section h2 { margin-bottom:13px; }
+.skill-market-detail ul.skill-suite-members { list-style:none; padding:0; }
+.skill-suite-members li { display:flex; justify-content:space-between; gap:10px; align-items:center; padding:9px 0; border-bottom:1px solid var(--border-soft); }
+.skill-suite-members li > span { font-size:12px; color:var(--text-muted); }
+@media (max-width:760px) { .skill-featured-grid { grid-template-columns:minmax(0,1fr); gap:10px; } }
+.capability-tabs > button:focus-visible, .capability-categories > button:focus-visible, .capability-card:focus-visible, .catalog-detail-card:focus-visible, .catalog-summon-button:focus-visible, .catalog-view-tabs button:focus-visible, .catalog-sort select:focus-visible, .catalog-directory-note button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:4px; }
+@media (hover:hover) and (pointer:fine) {
+  .capability-tile-summon .catalog-card-actions > .catalog-summon-button { opacity:0; pointer-events:none; transition:opacity .15s ease; }
+  .capability-tile-summon .capability-card-copy > strong { padding-inline-end:0; }
+  .capability-tile-summon:is(:hover, :has(:focus-visible)) .catalog-summon-button { opacity:1; pointer-events:auto; }
+  .capability-tile-summon:is(:hover, :has(:focus-visible)) .capability-card-copy > strong { padding-inline-end:var(--summon-title-inset); }
+}
+@media (prefers-reduced-motion:reduce) { .catalog-summon-button { transition:none; } }
 @media (max-width:1450px) { .capability-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 @media (max-width:1150px) { .capability-catalog { padding-inline:22px; } .capability-header { flex-wrap:wrap; gap:0; } .capability-tabs { height:52px; } .capability-header-actions { padding:10px 0; width:100%; } .capability-header-actions .n-input { flex:1; width:auto; } .capability-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@media (max-width:760px) { .capability-catalog { padding:0 16px 32px; } .capability-tabs { gap:25px; } .capability-tabs > button { font-size:17px; } .capability-grid { grid-template-columns:minmax(0,1fr); gap:12px; } .capability-categories { gap:2px; padding-block:14px 18px; } .capability-tile { padding:19px; } .catalog-view-tabs { gap:15px; } .catalog-view-tabs button { font-size:14px; } .catalog-sort { gap:4px; font-size:11px; } }
+@media (max-width:760px) { .capability-catalog { padding:0 16px 32px; } .capability-tabs { gap:25px; } .capability-tabs > button { font-size:17px; } .capability-grid { grid-template-columns:minmax(0,1fr); gap:12px; } .capability-categories { gap:2px; padding-block:14px 18px; } .capability-tile:not(.catalog-detail-tile), .catalog-detail-card { padding:19px; } .catalog-view-tabs { gap:15px; } .catalog-view-tabs button { font-size:14px; } .catalog-sort { gap:4px; font-size:11px; } }
 @media (max-width:460px) { .capability-header-actions { flex-wrap:wrap; gap:8px; } .capability-header-actions .n-input { flex-basis:100%; } .catalog-section-heading { gap:8px; } }

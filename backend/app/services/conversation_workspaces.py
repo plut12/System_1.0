@@ -2,11 +2,11 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from app.api.deps import require
 from app.core.errors import fail
-from app.models.academic import WritingDocumentVersion, WritingExport, WritingProject
+from app.models.academic import WritingDocumentVersion, WritingExport, WritingProject, WritingSource
 from app.models.agents import AgentArtifact, AgentRun
 from app.models.entities import FileAsset, Message, MessageAttachment
 from app.models.tasks import TaskAction, TaskRun
@@ -29,9 +29,8 @@ def ask_snapshot(db, conversation, body):
             'workspace_revision': original.get('workspace_revision', 0)}
 
 
-def artifacts(db, ctx, conversation):
+def _artifact_origins(db, ctx, conversation):
     """Collect delivered files from producer records, never from a client-supplied filename."""
-    require(ctx, 'files:read')
     candidates = dict(db.execute(select(MessageAttachment.file_id, Message.id).join(
         Message, Message.id == MessageAttachment.message_id).where(
         Message.org_id == ctx.org_id, Message.conversation_id == conversation.id,
@@ -75,6 +74,12 @@ def artifacts(db, ctx, conversation):
             .where(AgentRun.conversation_id == conversation.id, AgentRun.status == 'completed',
                    AgentRun.brief['command'].as_string() == 'export').order_by(AgentRun.created_at))}
         candidates.update((file_id, origins.get((project_id, version))) for file_id, project_id, version in published)
+    return candidates
+
+
+def artifacts(db, ctx, conversation):
+    require(ctx, 'files:read')
+    candidates = _artifact_origins(db, ctx, conversation)
     if not candidates:
         return {}
     files = db.scalars(select(FileAsset).where(FileAsset.id.in_(candidates.keys()),
@@ -84,6 +89,43 @@ def artifacts(db, ctx, conversation):
     messages = set(db.scalars(select(Message.id).where(Message.conversation_id == conversation.id,
         Message.org_id == ctx.org_id, Message.id.in_({ident for ident in candidates.values() if ident}))))
     return {file.id: (file, candidates[file.id] if candidates[file.id] in messages else None) for file in files}
+
+
+def reference_files(db, ctx, conversation, q, page, page_size):
+    from app.api.files import file_dict
+    from app.services.knowledge_access import dependencies_allowed, project_dependencies
+
+    if conversation.project_workspace_id:
+        space = project_workspaces.get_space(db, ctx.org_id, ctx.member.id, conversation.project_workspace_id, active=True)
+        return project_workspaces.reference_files(db, space, q, page, page_size)
+
+    inputs = select(MessageAttachment.file_id).join(Message, Message.id == MessageAttachment.message_id).where(
+        MessageAttachment.org_id == ctx.org_id, Message.org_id == ctx.org_id,
+        Message.conversation_id == conversation.id, Message.role == 'user')
+    # Academic projects register uploaded originals before a message or run exists.
+    if conversation.agent_key and 'agents:use' in ctx.permissions:
+        project_id = db.scalar(select(WritingProject.id).where(WritingProject.org_id == ctx.org_id,
+            WritingProject.owner_id == ctx.member.id, WritingProject.conversation_id == conversation.id))
+        if project_id and dependencies_allowed(db, project_dependencies(db, project_id)):
+            inputs = inputs.union_all(select(WritingSource.file_id).where(WritingSource.project_id == project_id,
+                WritingSource.file_id.is_not(None), WritingSource.knowledge_document_id.is_(None)))
+
+    delivered_ids = _artifact_origins(db, ctx, conversation)
+    delivered = and_(FileAsset.id.in_(delivered_ids.keys()), FileAsset.owner_id == ctx.member.id,
+                     FileAsset.custodian_kb_id.is_(None))
+    query = select(FileAsset, delivered.label('delivered')).where(
+        FileAsset.org_id == ctx.org_id, FileAsset.status == 'ready', func.kg_file(FileAsset.id, 'doc.download'),
+        or_(FileAsset.id.in_(inputs), delivered))
+    if 'files:read_all' not in ctx.permissions:
+        query = query.where(FileAsset.owner_id == ctx.member.id)
+    if q.strip():
+        query = query.where(FileAsset.name.icontains(q.strip(), autoescape=True))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.execute(query.order_by(FileAsset.created_at.desc(), FileAsset.id)
+                      .offset((page - 1) * page_size).limit(page_size))
+    return {'items': [{**file_dict(file), 'source_kind': 'artifact' if published else 'upload',
+                       'relative_path': file.name} for file, published in rows],
+            'total': total, 'page': page, 'page_size': page_size}
 
 
 def move(db, ctx, conversation, body):

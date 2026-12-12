@@ -4,7 +4,7 @@
 """
 from fastapi import APIRouter
 
-from app.api.deps import CTX, require
+from app.api.deps import CTX, DB, require
 from app.modules.tools.contracts import ToolDefinition
 from app.modules.tools.service import catalog
 
@@ -13,6 +13,10 @@ router = APIRouter(prefix='/tools', tags=['Tool'])
 
 # 按当前认证权限返回代码注册的工具目录，不接受任意脚本或动态入口。
 @router.get('', response_model=list[ToolDefinition])
-def list_tools(ctx: CTX):
+def list_tools(ctx: CTX, db: DB):
+    from app.services.execution_policy import org_policy
+
     require(ctx, 'agents:use')
-    return catalog(ctx.permissions)
+    _, policy = org_policy(db, ctx.org_id)
+    return catalog(ctx.permissions, sandbox_enabled=policy.allow_sandbox_compute and
+                   not {'read', 'personal_artifact', 'sandbox_compute'}.intersection(policy.deny_effects))

@@ -59,13 +59,15 @@ def _observation(item: dict[str, Any]) -> dict[str, Any] | None:
         except ValueError:
             result = {'excerpt': result[:1000], 'excerpt_only': True}
     if isinstance(result, dict):
-        if item.get('name') == 'web_search':
+        if item.get('name') == 'delegate_team' and 'members' in result:
+            value['result'] = result
+        elif item.get('name') == 'web_search':
             value['result'] = {key: result[key] for key in ('source', 'query', 'query_version', 'context_items_omitted', 'note', 'error', 'code') if key in result}
             value['result']['returned_items'] = len(result.get('items', [])) + result.get('context_items_omitted', 0)
             # 引用已单独存入来源清单，
             # 因此在路由观察记录中无需再复制每批搜索结果。
         else:
-            value['result'] = {key: result[key] for key in ('file', 'file_id', 'sha256', 'characters', 'passed',
+            value['result'] = {key: result[key] for key in ('file', 'file_id', 'path', 'release_id', 'sha256', 'characters', 'passed',
                 'findings', 'code', 'error', 'next_action', 'offset', 'next_offset', 'total_characters',
                 'truncated', 'page_count', 'note') if key in result}
             for key in ('content', 'text', 'summary', 'excerpt'):
@@ -153,11 +155,17 @@ def coordinator_context(snapshot: dict[str, Any], instruction: str, schema: Any)
                              for item in snapshot['agents'] if getattr(schema, 'allowed_agent_keys', None) is None
                              or item['key'] in schema.allowed_agent_keys],
         'discoverable_tools': [{'name': tool['name'], 'description': _tool_description(tool, 70)} for tool in hidden],
-        'available_skills': [{key: item[key] for key in ('key', 'name', 'description') if key in item} for item in snapshot['skills'][:12]],
+        'available_skills': [{key: item[key] for key in ('key', 'name', 'description', 'release_id', 'release_no')
+                              if key in item} for item in snapshot['skills'][:12]],
         'loaded_skill_methods': copy.deepcopy(snapshot.get('loaded_skill_methods', []))}
     if snapshot.get('expert'):
         from app.modules.workbuddy.runtime import package_summary
         payload['package'] = package_summary(snapshot['expert'])
+    if snapshot.get('skill_workflow'):
+        payload['skill_workflow'] = snapshot['skill_workflow']
+        payload['loaded_skill_resources'] = copy.deepcopy(snapshot.get('loaded_skill_resources', []))
+    elif snapshot.get('loaded_skill_resources'):
+        payload['loaded_skill_resources'] = copy.deepcopy(snapshot['loaded_skill_resources'])
     _, budget = input_budget(snapshot['connection'].provider, snapshot['window'], snapshot['connection'].max_tokens)
     omitted_sources = max(0, payload['evidence_count'] - len(evidence))
     omitted_observations = max(0, sum('user_response' not in item for item in originals) - len(observations))
@@ -189,14 +197,16 @@ def coordinator_context(snapshot: dict[str, Any], instruction: str, schema: Any)
             omitted_observations += 1
         elif payload['document_parts']:
             payload['document_parts'].pop(0)
-        elif payload['loaded_skill_methods']:
-            method = payload['loaded_skill_methods'][0]
+        elif len(payload.get('loaded_skill_resources', [])) > 1:
+            payload['loaded_skill_resources'].pop(0)
+        elif any(not method.get('required') for method in payload['loaded_skill_methods']):
+            method = next(item for item in payload['loaded_skill_methods'] if not item.get('required'))
             if len(method.get('instructions', '')) > 1000:
                 method['instructions'] = method['instructions'][:1000]
                 method['excerpt_only'] = True
                 method['note'] = '规程仅为摘录；需要完整方法时重新load_skill，原规程仍保存于动作快照。'
             else:
-                payload['loaded_skill_methods'].pop(0)
+                payload['loaded_skill_methods'].remove(method)
         elif payload['material_notes']:
             payload['material_notes'].pop(0)
         elif payload['material_sources']:

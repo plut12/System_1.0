@@ -33,11 +33,30 @@ export interface ComposerOptions {
   skills?: ChatSkill[]
 }
 export interface ChatSkill {
+  discovery_mode?: 'explicit_only' | 'suggested'
+  auto_enabled?: boolean
   id: string; key: string; name: string; description: string; version: number; stage: string
   chat_available: boolean; chat_unavailable_reason: string | null
+  release_id?: string; release_no?: number; source?: 'builtin' | 'package' | 'native'; source_version?: string | null
+  usage_modes?: ChatMode[]
+  runtime?: SkillRuntime
 }
-export interface AppliedSkill { id: string; key: string; name: string; version: number; stage: string; sha256: string }
+export type SkillValue = string | number | boolean
+export interface SkillField {
+  type: 'string' | 'number' | 'integer' | 'boolean'; title?: string; description?: string
+  enum?: SkillValue[]; default?: SkillValue; minLength?: number; maxLength?: number
+}
+export interface SkillOutput { kind: 'markdown' | 'structured' | 'artifact'; formats?: string[]; min_count?: number }
+export interface SkillRuntime {
+  message_argument?: string
+  mode: 'tool_guided' | 'stage'; input_schema: { properties?: Record<string, SkillField>; required?: string[] }
+  output: SkillOutput; min_attachments: number; max_attachments: number
+  required_tool_keys: string[]; optional_tool_keys: string[]
+  resources: { path: string; kind: string; size: number }[]
+}
+export interface AppliedSkill { id: string; key: string; name: string; version: number; stage: string; sha256: string; release_id?: string; release_no?: number }
 export interface ChatMessage extends Partial<MessageFeedback> {
+  client_request_id?: string | null
   id: string; role: string; content: string; created_at: string; attachments: Attachment[]
   status: 'complete' | 'streaming' | 'cancelled' | 'failed'; reply_to_id?: string | null
   run?: { capability?: { name: string; workspace_id?: string }; workspace_request?: boolean; source_conversation_id?: string; agent_key?: string; agent_run_id?: string; academic_project_id?: string; academic_command?: string; task_run_id?: string; model_name?: string; model_label?: string; provider?: string; latency_ms?: number; first_content_ms?: number
@@ -59,7 +78,7 @@ export type ChatEvent = { type: 'started'; run_id: string; user_message: ChatMes
   | { type: 'error'; code: string; message: string }
 
 /** 提交新问题或重生成请求，有界拆分 SSE 并分发实际事件，连接提前结束视为未完成而非成功。 */
-export async function streamConversation(id: string, body: { attachment_entry_ids?: Record<string,string>; expected_workspace_revision?: number; client_request_id: string; content?: string; attachment_ids?: string[]; user_message_id?: string; skill_id?: string | null; skill_version?: number; chat_mode?: ChatMode; selection?: import('./turnCapabilities').TurnSelection },
+export async function streamConversation(id: string, body: { attachment_entry_ids?: Record<string,string>; expected_workspace_revision?: number; client_request_id: string; content?: string; attachment_ids?: string[]; user_message_id?: string; retry_from_assistant_message_id?: string; skill_id?: string | null; skill_version?: number; skill_release_id?: string; chat_mode?: ChatMode; selection?: import('./turnCapabilities').TurnSelection },
   signal: AbortSignal, onEvent: (event: ChatEvent) => void): Promise<void> {
   const response = await authorizedFetch(`/conversations/${id}/runs`, { method: 'POST', body: JSON.stringify({ ...body, ...permissionFields(id) }), signal })
   if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) throw new Error('对话服务未返回有效响应流')

@@ -6,7 +6,7 @@ from app.modules.tools.contracts import ToolDefinition
 
 
 # 按导出依赖就绪情况和实际权限返回内置工具卡片，不允许数据库动态注册脚本。
-def catalog(permissions=None) -> list[ToolDefinition]:
+def catalog(permissions=None, *, sandbox_enabled=True) -> list[ToolDefinition]:
     docx_ready = find_spec('docx') is not None
     pdf_ready = find_spec('reportlab') is not None and export_ready()
     items = [
@@ -21,6 +21,13 @@ def catalog(permissions=None) -> list[ToolDefinition]:
     ]
     if permissions is not None:
         from app.modules.agents.loop_tools import TOOL_PERMISSIONS
+        from app.modules.agents.sandbox_execution import configured
+        from app.sandbox.contract import TOOL, LABEL
+
+        allowed = sandbox_enabled and configured() and (TOOL_PERMISSIONS[TOOL] | {'chat:use', 'agents:use'}).issubset(permissions)
+        items.append(ToolDefinition(key=TOOL, name=LABEL, description='在隔离容器统计 CSV 的行数、缺失值和数值列范围，生成新的统计摘要。',
+            category='数据处理', icon='workflow', output_formats=['CSV'], invocation_mode='planner',
+            available=allowed, unavailable_reason=None if allowed else '需要组织启用 Runner 并授予隔离执行权限'))
         names = {'record_material_note': '材料证据笔记', 'web_search': '公开资料检索', 'list_files': '文件空间目录', 'read_file': '资料文件读取',
                  'save_markdown': 'Markdown 交付', 'execute_skill': '自动调用 Skill', 'export_document': '文稿工作流导出',
                  'load_skill': '加载技能规程', 'read_package_resource': '读取包内参考',
@@ -37,9 +44,9 @@ def catalog(permissions=None) -> list[ToolDefinition]:
             'assemble_document': '按指定顺序读取本任务已保存章节的全文，合并为完整 Markdown 文稿。',
             'load_skill': '按需加载已获准的 Skill 规程，供当前任务继续执行。',
             'read_package_resource': '读取专家或 Skill 包内有界文本参考，不访问服务器文件路径。'}
-        for key, needed in TOOL_PERMISSIONS.items():
-            allowed = (needed | {'chat:use', 'agents:use'}).issubset(permissions)
-            items.append(ToolDefinition(key=key, name=names[key], description=descriptions[key],
+        for key, name in names.items():
+            allowed = (TOOL_PERMISSIONS[key] | {'chat:use', 'agents:use'}).issubset(permissions)
+            items.append(ToolDefinition(key=key, name=name, description=descriptions[key],
                 category='规划执行', icon='workflow', output_formats=['规划执行'], invocation_mode='planner',
                 available=allowed, unavailable_reason=None if allowed else '当前角色缺少规划执行或相关文件/技能权限'))
     from app.modules.agents.turn_capabilities import DIRECT_TOOLS

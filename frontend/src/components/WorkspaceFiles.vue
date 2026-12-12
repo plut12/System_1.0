@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NDrawer, NDrawerContent, NInput, NModal, useMessage } from 'naive-ui'
 import { ArrowLeft, Download, FileText, Folder, Paperclip, Search, Trash2 } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
@@ -16,17 +16,21 @@ import {
 import { useAuth } from '../stores/auth'
 import WorkspaceImport from './WorkspaceImport.vue'
 import WorkspaceLocalDirectory from './WorkspaceLocalDirectory.vue'
+import WorkspaceBrowserDirectory from './WorkspaceBrowserDirectory.vue'
+import { directoryOwner, workspaceDirectory, type DirectoryHandle } from '../lib/browserDirectories'
 import { writebackLabel } from '../api/workspaceConnector'
 import MarkdownReply from './MarkdownReply.vue'
 
-const props = defineProps<{ space: WorkspaceChoice; disabled?: boolean }>()
+const props = defineProps<{ space: WorkspaceChoice; disabled?: boolean; initialTab?: 'files' | 'browser' | 'local' }>()
 const emit = defineEmits<{ close: []; reference: [file: Attachment]; changed: [space: Workspace] }>()
 const auth = useAuth(),
   router = useRouter(),
   toast = useMessage()
 const current = ref<Workspace>(),
   trail = ref<{ id: string; name: string }[]>([]),
-  tab = ref<'files' | 'artifacts' | 'local'>('files')
+  tab = ref<'files' | 'artifacts' | 'browser' | 'local'>(props.initialTab || 'files')
+const browserRoot = shallowRef<DirectoryHandle>()
+const storedFiles = computed(() => tab.value === 'files' || tab.value === 'artifacts')
 const q = ref(''),
   page = ref(1),
   data = ref<Page<WorkspaceEntry>>(),
@@ -80,7 +84,7 @@ async function reload(quiet = false) {
   try {
     const [space, entries] = await Promise.all([
       api<Workspace>('/workspaces/' + props.space.id),
-      canRead.value && tab.value !== 'local'
+      canRead.value && storedFiles.value
         ? listEntries(props.space.id, {
             parent_id: tab.value === 'files' && !q.value ? parent.value : undefined,
             q: q.value.trim(),
@@ -102,6 +106,21 @@ async function reload(quiet = false) {
     if (epoch === fetchGeneration) loading.value = false
   }
 }
+watch(
+  [() => props.space.id, () => directoryOwner(auth.user), canRead],
+  async ([id, owner, allowed], _, cleanup) => {
+    let active = true
+    cleanup(() => { active = false })
+    browserRoot.value = undefined
+    if (!allowed || !owner) return
+    try {
+      const root = await workspaceDirectory(owner, id)
+      if (active) browserRoot.value = root
+    } catch (e) {
+      if (active && tab.value === 'browser') toast.error((e as Error).message)
+    }
+  }, { immediate: true },
+)
 watch(
   [() => props.space.id, () => auth.viewEpoch],
   () => {
@@ -245,12 +264,15 @@ function goToSource(item: WorkspaceEntry) {
         <NButton size="small" :type="tab === 'artifacts' ? 'primary' : 'default'" @click="tab = 'artifacts'">
           产物
         </NButton>
+        <NButton v-if="browserRoot" size="small" :type="tab === 'browser' ? 'primary' : 'default'" @click="tab = 'browser'">
+          原目录
+        </NButton>
         <NButton size="small" :type="tab === 'local' ? 'primary' : 'default'" @click="tab = 'local'">
           本地目录
         </NButton>
-        <NButton v-if="tab !== 'local'" size="small" quaternary @click="reload()">刷新</NButton>
+        <NButton v-if="storedFiles" size="small" quaternary @click="reload()">刷新</NButton>
       </div>
-      <div class="ws-actions" v-if="current && tab !== 'local'">
+      <div class="ws-actions" v-if="current && storedFiles">
         <NButton size="tiny" text :disabled="!!current.archived_at" @click="begin('rename')">改名</NButton>
         <NButton size="tiny" text @click="begin('archive')">
           {{ current.archived_at ? '恢复空间' : '归档空间' }}
@@ -262,7 +284,7 @@ function goToSource(item: WorkspaceEntry) {
         <NButton size="small" @click="importing = true">导入文件夹</NButton>
       </div>
       <NInput
-        v-if="canRead && tab !== 'local'"
+        v-if="canRead && storedFiles"
         v-model:value="q"
         clearable
         placeholder="在项目中搜索文件"
@@ -278,6 +300,11 @@ function goToSource(item: WorkspaceEntry) {
         {{ [space.name, ...trail.map((i) => i.name)].join(' / ') }}
       </div>
       <p v-if="failure" role="alert" class="inline-error">{{ failure }}</p>
+      <template v-else-if="canRead && tab === 'browser'">
+        <WorkspaceBrowserDirectory v-if="current && browserRoot" :root="browserRoot" :space-id="space.id"
+          :archived="!!current.archived_at" :disabled="disabled" @reference="file => emit('reference', file)" />
+        <p v-else-if="!loading">请从工作空间菜单重新打开原目录。</p>
+      </template>
       <WorkspaceLocalDirectory v-else-if="canRead && tab === 'local' && current" :key="space.id + ':' + auth.viewEpoch"
         :space-id="space.id" :archived="!!current.archived_at" :disabled="disabled" @reference="file => emit('reference', file)" />
       <p v-else-if="loading" role="status">读取中…</p>
@@ -357,7 +384,7 @@ function goToSource(item: WorkspaceEntry) {
           </ul>
         </section>
       </template>
-      <div v-if="tab !== 'local' && data && data.total > data.page_size" class="ws-actions">
+      <div v-if="storedFiles && data && data.total > data.page_size" class="ws-actions">
         <NButton size="small" :disabled="page <= 1" @click="page--">上一页</NButton>
         {{ page }} / {{ Math.ceil(data.total / data.page_size) }}
         <NButton size="small" :disabled="page * data.page_size >= data.total" @click="page++">下一页</NButton>

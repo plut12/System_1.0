@@ -7,16 +7,16 @@
 .catalog-card-footer,.catalog-card-tags>span,.capability-card-description,.notice-strip,.panel-toolbar>span{font-size:12px}
 .data-panel{border-color:var(--border-soft)}
 .chat-suggestions>button{border-color:var(--border-soft)}
-.catalog-add-button{width:32px;height:32px}
 .workspace-tag{cursor:default}
 @media(max-width:760px),(pointer:coarse){
   .topbar>.icon-button,.composer-add,.chat-layout .composer-enhance,.chat-layout .composer-submit,.composer-tools>.composer-context-button{min-width:44px;min-height:44px}
   .chat-layout .composer-submit.composer-run{width:auto}
   .chat-layout .composer-tools{gap:6px}
   .composer-tools .permission-mode-trigger{min-height:44px}
-  .content-page .n-button,.management-page .n-button,.catalog-add-button,.capability-header-actions .n-button,.history-search-tabs button,.history-search-row .n-button{min-height:44px}
-  .catalog-add-button{width:44px;right:9px;top:10px}
+  .content-page .n-button,.management-page .n-button,.catalog-summon-button,.capability-header-actions .n-button,.history-search-tabs button,.history-search-row .n-button{min-height:44px}
+  .catalog-card-actions{right:9px;top:10px}
   .capability-grid .capability-card{padding-right:36px}
+  .capability-tile-summon .capability-card-copy>strong{min-height:30px}
   .capability-categories>button,.catalog-view-tabs button,.history-search-trigger{min-height:44px}
   .chat-layout .chat-suggestions>button{min-height:58px}
   .chat-layout .chat-suggestions>button>span:first-of-type{font-size:13px}

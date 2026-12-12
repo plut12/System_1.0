@@ -13,4 +13,4 @@ frontend/*.tsbuildinfo
 artifacts/
 local-data/
 *.log
-
+/workspace-assets/

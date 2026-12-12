@@ -182,7 +182,8 @@ def finish_run(org_id, actor_id, conversation_id, run_id, request_id, status, co
             try:
                 access.validate(db, org_id, UUID(guard['owner_id']), guard['epoch'], {'chat:use'}, UUID(guard['session_id']))
                 from app.services.execution_policy import check_chat
-                check_chat(db, org_id, UUID(guard['owner_id']), item.run_details.get('permission_snapshot'))
+                check_chat(db, org_id, UUID(guard['owner_id']), item.run_details.get('permission_snapshot'),
+                           item.run_details.get('_skill_snapshot'))
             # 模型正常结束也要复核原会话和执行策略。复核失败时仅保存失败原因，避免已撤权成员取得生成内容。
             except ModelCallError as error:
                 status = 'failed'
@@ -278,7 +279,8 @@ async def run_events(connection, history, user_message, run_id, conversation_id,
                 await access.check(org_id, context_request['owner_id'], context_request['execution_epoch'],
                                    {'chat:use'}, context_request['session_id'])
                 from app.services.execution_policy import check_chat_live
-                await run_in_threadpool(check_chat_live, org_id, context_request['owner_id'], details.get('permission_snapshot'))
+                await run_in_threadpool(check_chat_live, org_id, context_request['owner_id'], details.get('permission_snapshot'),
+                                        details.get('_skill_snapshot'))
             messages = history
             if context_request:
                 from app.services.context_builder import build_context
@@ -330,7 +332,8 @@ async def run_events(connection, history, user_message, run_id, conversation_id,
                 await access.check(org_id, context_request['owner_id'], context_request['execution_epoch'],
                                    {'chat:use'}, context_request['session_id'])
                 from app.services.execution_policy import check_chat_live
-                await run_in_threadpool(check_chat_live, org_id, context_request['owner_id'], details.get('permission_snapshot'))
+                await run_in_threadpool(check_chat_live, org_id, context_request['owner_id'], details.get('permission_snapshot'),
+                                        details.get('_skill_snapshot'))
                 if file_run:
                     from app.services.ask_files import check_live
                     await run_in_threadpool(check_live, context_request)
@@ -434,8 +437,9 @@ async def run_events(connection, history, user_message, run_id, conversation_id,
                     status = {'result': 'complete', 'error': 'failed', 'cancelled': 'cancelled'}[event['type']]
                     details.update(latency_ms=round((monotonic() - started) * 1000))
                     if file_run and event['type'] == 'result':
-                        from app.services.ask_files import citations
+                        from app.services.ask_files import citations, remove_false_scope_claims
                         try:
+                            content = remove_false_scope_claims(content, file_evidence)
                             details['file_sources'] = citations(content, file_evidence)
                         except ModelCallError as error:
                             event = {'type': 'error', 'code': error.code, 'message': error.message}

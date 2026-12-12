@@ -51,9 +51,13 @@ class DefinitionFields:
 class Agent(Identity, DefinitionFields, Base):
     __tablename__ = 'agents'
     __table_args__ = constraints('agents') + (
+        ForeignKeyConstraint(['org_id', 'id', 'published_release_id'],
+            ['expert_releases.org_id', 'expert_releases.agent_id', 'expert_releases.id'],
+            name='fk_agent_published_release', use_alter=True),
         CheckConstraint('executor_version >= 1', name='ck_agents_executor_version'),
         CheckConstraint("jsonb_typeof(tags)='array' AND jsonb_typeof(abilities)='array' AND jsonb_typeof(examples)='array'", name='ck_agents_metadata'),
     )
+    published_release_id: Mapped[UUID | None] = mapped_column()
     executor_key: Mapped[str] = mapped_column(Text, default='manuscript', server_default='manuscript')
     executor_version: Mapped[int] = mapped_column(Integer, default=1, server_default='1')
     subtitle: Mapped[str] = mapped_column(Text, default='', server_default='')
@@ -64,17 +68,96 @@ class Agent(Identity, DefinitionFields, Base):
     examples: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
 
 
+class ExpertRelease(Identity, Base):
+    """发布内容固定，撤回单独记录，历史会话可以继续读取其展示信息。"""
+    __tablename__ = 'expert_releases'
+    __table_args__ = (
+        ForeignKeyConstraint(['org_id', 'agent_id'], ['agents.org_id', 'agents.id']),
+        ForeignKeyConstraint(['org_id', 'created_by'], ['memberships.org_id', 'memberships.id']),
+        ForeignKeyConstraint(['org_id', 'revoked_by'], ['memberships.org_id', 'memberships.id']),
+        UniqueConstraint('org_id', 'id', name='uq_expert_release_org_id'),
+        UniqueConstraint('org_id', 'agent_id', 'id', name='uq_expert_release_agent_id'),
+        UniqueConstraint('org_id', 'agent_id', 'release_no', name='uq_expert_release_number'),
+        UniqueConstraint('org_id', 'agent_id', 'request_id', name='uq_expert_release_request'),
+        CheckConstraint('release_no >= 1 AND definition_revision >= 1', name='ck_expert_release_version'),
+        CheckConstraint("jsonb_typeof(snapshot) = 'object'", name='ck_expert_release_snapshot'),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name='ck_expert_release_digest'),
+        CheckConstraint('num_nonnulls(revoked_at, revoked_by, revoke_reason) IN (0, 3)', name='ck_expert_release_revoke'),
+    )
+    org_id: Mapped[UUID] = mapped_column()
+    agent_id: Mapped[UUID] = mapped_column()
+    release_no: Mapped[int] = mapped_column(Integer)
+    definition_revision: Mapped[int] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    content_sha256: Mapped[str] = mapped_column(Text)
+    request_id: Mapped[UUID] = mapped_column()
+    created_by: Mapped[UUID] = mapped_column()
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[UUID | None] = mapped_column()
+    revoke_reason: Mapped[str | None] = mapped_column(Text)
+
+
 class Skill(Identity, DefinitionFields, Base):
     __tablename__ = 'skills'
     __table_args__ = constraints('skills') + (
+        ForeignKeyConstraint(['org_id', 'id', 'active_release_id'],
+            ['skill_releases.org_id', 'skill_releases.skill_id', 'skill_releases.id'],
+            name='fk_skill_active_release', use_alter=True),
+        CheckConstraint('active_release_id IS NULL OR uses_releases', name='ck_skill_release_mode'),
+        CheckConstraint("runtime_config IS NULL OR jsonb_typeof(runtime_config) = 'object'", name='ck_skill_runtime_config'),
+        CheckConstraint("discovery_config IS NULL OR jsonb_typeof(discovery_config) = 'object'", name='ck_skill_discovery_config'),
         CheckConstraint("stage in ('planning','drafting','reviewing','custom')", name='ck_skills_stage'),
         CheckConstraint("jsonb_typeof(input_schema)='object' AND jsonb_typeof(output_schema)='object' AND jsonb_typeof(tool_names)='array' AND jsonb_typeof(required_permissions)='array'", name='ck_skills_schema'),
     )
+    active_release_id: Mapped[UUID | None] = mapped_column()
+    uses_releases: Mapped[bool] = mapped_column(Boolean, default=False, server_default='false')
+    runtime_config: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    discovery_config: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     stage: Mapped[str] = mapped_column(Text, default='custom', server_default='custom')
     input_schema: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     output_schema: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     tool_names: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     required_permissions: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+
+
+class SkillRelease(Identity, Base):
+    __tablename__ = 'skill_releases'
+    __table_args__ = (
+        ForeignKeyConstraint(['org_id', 'skill_id'], ['skills.org_id', 'skills.id']),
+        ForeignKeyConstraint(['org_id', 'created_by'], ['memberships.org_id', 'memberships.id']),
+        ForeignKeyConstraint(['org_id', 'revoked_by'], ['memberships.org_id', 'memberships.id']),
+        ForeignKeyConstraint(['org_id', 'package_id'], ['capability_packages.org_id', 'capability_packages.id']),
+        UniqueConstraint('org_id', 'skill_id', 'id', name='uq_skill_release_skill_id'),
+        UniqueConstraint('org_id', 'skill_id', 'release_no', name='uq_skill_release_number'),
+        UniqueConstraint('org_id', 'skill_id', 'request_id', name='uq_skill_release_request'),
+        CheckConstraint('release_no >= 1 AND definition_revision >= 1', name='ck_skill_release_version'),
+        CheckConstraint("jsonb_typeof(snapshot) = 'object'", name='ck_skill_release_snapshot'),
+        CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name='ck_skill_release_digest'),
+        CheckConstraint('num_nonnulls(revoked_at, revoked_by, revoke_reason) IN (0, 3)', name='ck_skill_release_revoke'),
+    )
+    org_id: Mapped[UUID] = mapped_column()
+    skill_id: Mapped[UUID] = mapped_column()
+    release_no: Mapped[int] = mapped_column(Integer)
+    definition_revision: Mapped[int] = mapped_column(Integer)
+    package_id: Mapped[UUID | None] = mapped_column()
+    snapshot: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    content_sha256: Mapped[str] = mapped_column(Text)
+    request_id: Mapped[UUID] = mapped_column()
+    created_by: Mapped[UUID] = mapped_column()
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[UUID | None] = mapped_column()
+    revoke_reason: Mapped[str | None] = mapped_column(Text)
+
+
+class MemberSkillPreference(Base):
+    __tablename__ = 'member_skill_preferences'
+    __table_args__ = (
+        ForeignKeyConstraint(['org_id', 'member_id'], ['memberships.org_id', 'memberships.id'], ondelete='CASCADE'),
+        ForeignKeyConstraint(['org_id', 'skill_id'], ['skills.org_id', 'skills.id'], ondelete='CASCADE'),
+    )
+    org_id: Mapped[UUID] = mapped_column(primary_key=True)
+    member_id: Mapped[UUID] = mapped_column(primary_key=True)
+    skill_id: Mapped[UUID] = mapped_column(primary_key=True)
 
 
 class AgentSkill(Base):

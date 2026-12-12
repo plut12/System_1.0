@@ -162,6 +162,22 @@ def entry_data(entry, asset=None):
     return data
 
 
+def reference_files(db, space, q, page, page_size):
+    from app.api.files import file_dict
+
+    query = entries(space).add_columns(FileAsset).join(FileAsset, FileAsset.id == WorkspaceEntry.file_id).where(
+        WorkspaceEntry.kind == 'file', visible_file())
+    if q.strip():
+        query = query.where(WorkspaceEntry.relative_path.icontains(q.strip(), autoescape=True))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.execute(query.order_by(func.lower(WorkspaceEntry.relative_path), WorkspaceEntry.id)
+                      .offset((page - 1) * page_size).limit(page_size))
+    return {'items': [{**file_dict(file), 'name': entry.name, 'source_kind': 'workspace',
+                       'relative_path': entry.relative_path, 'workspace_entry_id': entry.id,
+                       'workspace_source_id': space.id, 'workspace_source_name': space.name} for entry, file in rows],
+            'total': total, 'page': page, 'page_size': page_size}
+
+
 def list_entries(db, space, parent_id, q, artifacts, page, page_size):
     if parent_id:
         folder(db, space, parent_id)

@@ -142,10 +142,12 @@ async def main(queue='all'):
              for name, operation in consumer_lanes(engine, settings.agent_worker_concurrency, queue)]
     if queue in ('all', 'task'):
         from app.services.connector_transfers import clean_objects
+        from app.modules.agents.sandbox_execution import clean_attempts
         async def clean_directory_transfers():
             await asyncio.to_thread(clean_objects, engine)
             return False
         lanes.append(asyncio.create_task(consume(clean_directory_transfers, name='directory-cleanup', idle=60)))
+        lanes.append(asyncio.create_task(consume(lambda: clean_attempts(engine), name='sandbox-cleanup', idle=30)))
     try:
         await asyncio.gather(*lanes)
     finally:

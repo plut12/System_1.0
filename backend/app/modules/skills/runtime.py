@@ -50,4 +50,5 @@ def activate(profile, stage):
     custom = next((skill for skill in profile.get('skills', []) if (skill['key'] == stage if stage in ACADEMIC_PACKAGES else skill['stage'] == stage)), None)
     return {**saved, 'display_name': custom['name'] if custom else saved['name'],
         'definition_version': custom['version'] if custom else None,
-        'guidance': custom['instructions'] if custom else ''}
+        'guidance': custom['instructions'] if custom else '',
+        **({key: custom[key] for key in ('release_id', 'release_no', 'sha256') if key in custom} if custom else {})}

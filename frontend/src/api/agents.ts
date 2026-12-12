@@ -28,10 +28,15 @@ export interface ManuscriptBrief {
 }
 export interface ManuscriptOptions {
   workspace_path?: string | null; executor_key?: string
-  agent_name: string; agent_enabled: boolean
+  agent_name: string; agent_enabled: boolean; agent_retired?: boolean
   agent_version_id: string; version: number; agent_key: string
   models: { id: string; name: string; provider: string; is_default: boolean; max_tokens: number }[]
   kinds: { value: string; label: string }[]; worker_online: boolean; export_ready: boolean; can_create: boolean
+  expert?: ExpertReleaseSummary; current_release_id?: string | null; examples?: string[]; blocked_reason?: string | null
+}
+export interface ExpertReleaseSummary {
+  agent_key: string; display_name: string; release_id: string; release_no: number
+  runtime_kind: 'task'; expert_type: 'agent' | 'team'; content_sha256: string; revoked: boolean
 }
 export interface ManuscriptRun extends AgentRunRef, Partial<MessageFeedback> {
   permission_snapshot?: PermissionSnapshot
@@ -51,7 +56,11 @@ export interface ManuscriptRun extends AgentRunRef, Partial<MessageFeedback> {
   artifacts?: { format: string; file_id: string; name: string; size_bytes: number; sha256: string; available: boolean }[]
 }
 /** manuscriptOptions: 读取指定专家的可用模型、阶段和导出就绪状态，不获取模型密钥。 */
-export const manuscriptOptions = (agentKey = 'manuscript') => api<ManuscriptOptions>(`/agents/manuscript/options?agent_key=${encodeURIComponent(agentKey)}`)
+export const manuscriptOptions = (agentKey = 'manuscript', conversationId?: string) => api<ManuscriptOptions>(`/agents/manuscript/options?agent_key=${encodeURIComponent(agentKey)}${conversationId ? '&conversation_id=' + encodeURIComponent(conversationId) : ''}`)
+export const prepareExpert = (key: string, releaseId: string, workspaceId?: string | null, modelId?: string | null) =>
+  api<{ release_id: string | null }>(`/agents/${encodeURIComponent(key)}/prepare`, {
+    method: 'POST', body: JSON.stringify({ expected_release_id: releaseId, project_workspace_id: workspaceId, model_config_id: modelId }),
+  })
 /** generateManuscript: 提交结构化文稿要求和幂等标识，后台持久任务负责后续生成。 */
 export const generateManuscript = (body: ManuscriptBrief & { client_request_id: string }) => api<ManuscriptRun>('/agents/manuscript/runs', { method: 'POST', body: JSON.stringify({ ...body, ...permissionFields(body.conversation_id) }) })
 /** manuscriptDetail: 重新读取运行事实，供刷新、重连或流终止后核对结果。 */
@@ -65,15 +74,28 @@ export const retryManuscript = (id: string) => api<ManuscriptRun>(`/agents/runs/
 
 export interface AgentDefinition {
   turn_unavailable_reason?: string | null
-  operations?: { key: string; definition_id: string; version: number; stage: string; name: string }[]
+  operations?: { key: string; definition_id: string; version: number; release_id?: string | null; stage: string; name: string }[]
   id: string
   key: string; name: string; subtitle: string; description: string; version: string; version_id: string
   category: string; icon: string; tags: string[]; abilities: string[]; examples: string[]
   steps: { key: string; label: string }[]
   executor_key?: string; workspace_path?: string | null
+  release_id?: string; release_no?: number; expert_type?: 'agent' | 'team'
+  team_execution?: 'sequential' | 'parallel'
+  members?: { key: string; name: string }[]
+  presentation?: {
+    alias: string; author: string; source_version: string; source_name: string | null
+    category_label: string; has_avatar: boolean; description: string
+  }
 }
 /** agentCatalog: 加载当前成员有权发现的组织专家卡片，召唤前仍由后端复核权限。 */
 export const agentCatalog = (signal?: AbortSignal) => api<{ items: AgentDefinition[] }>('/agents/catalog', { signal })
+
+export async function fetchExpertAvatar(key: string, releaseId?: string, signal?: AbortSignal) {
+  const releaseQuery = releaseId ? '?release_id=' + encodeURIComponent(releaseId) : ''
+  const response = await authorizedFetch('/agents/catalog/' + encodeURIComponent(key) + '/avatar' + releaseQuery, { signal })
+  return response.blob()
+}
 
 /** 有界解析跨分片 UTF-8/SSE，逐帧通知调用者，错误或终态时退出。reader 在 finally 取消并释放锁。 */
 export async function readAgentEvents(id: string, after: number, signal: AbortSignal, onEvent: (event: AgentEvent) => void) {

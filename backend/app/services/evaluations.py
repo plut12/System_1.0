@@ -9,13 +9,15 @@ from sqlalchemy import select, update
 
 from app.api.deps import require
 from app.core.errors import fail
-from app.models.catalog import Agent
+from app.integrations.models import ModelCallError
+from app.models.catalog import Agent, ExpertRelease
 from app.models.entities import Membership, ModelConfig
 from app.models.evaluations import (EvaluationDataset as Dataset, EvaluationRun as Run, EvaluationTrial as Trial,
     EvaluationJob as Job, EvaluationReview as Review)
 from app.modules.evaluations.contracts import ADAPTER_VERSION, GRADER_VERSION, DIMENSIONS
 from app.modules.evaluations.grading import aggregate
 from app.services import definition_catalog as definitions
+from app.services import expert_releases
 from app.services.agent_runs import model_stamp
 from app.services.authorization import fresh_actor
 
@@ -59,7 +61,7 @@ def own(db, ctx, model, ident, *, lock=False):
 def options(db, ctx):
     require(ctx, 'evaluations:read')
     agents = db.scalars(select(Agent).where(Agent.org_id == ctx.org_id, Agent.executor_key == 'workbuddy',
-        Agent.is_enabled, Agent.deleted_at.is_(None)).order_by(Agent.name))
+        Agent.is_enabled, Agent.is_visible, Agent.deleted_at.is_(None)).order_by(Agent.name))
     models = db.scalars(select(ModelConfig).where(ModelConfig.org_id == ctx.org_id, ModelConfig.model_type == 'chat',
         ModelConfig.is_enabled).order_by(ModelConfig.name))
     from app.integrations.cache import cache
@@ -67,8 +69,28 @@ def options(db, ctx):
         online = bool(cache.get('hg:v1:evaluation-worker:heartbeat'))
     except Exception:
         online = False
-    return {'agents': [{'id': str(a.id), 'key': a.key, 'name': a.name, 'version': a.version}
-        for a in agents if definitions.executable(a, definitions.linked(db, a), ctx.permissions)],
+    entries = []
+    for row in agents:
+        versions = []
+        for released in db.scalars(select(ExpertRelease).where(
+                ExpertRelease.org_id == ctx.org_id, ExpertRelease.agent_id == row.id, ExpertRelease.revoked_at.is_(None))
+                .order_by(ExpertRelease.release_no.desc())):
+            if released.snapshot['card']['expert_type'] != 'agent':
+                continue
+            try:
+                expert_releases.checked_profile(db, row, released, ctx.permissions)
+            except ModelCallError:
+                continue
+            versions.append(expert_releases.summary(released))
+        if row.published_release_id and not versions:
+            continue
+        if not row.published_release_id and not definitions.executable(row, definitions.linked(db, row), ctx.permissions):
+            continue
+        current = next((item for item in versions if item['release_id'] == str(row.published_release_id)), None)
+        entries.append({'id': str(row.id), 'key': row.key, 'name': current['display_name'] if current else row.name,
+                        'version': row.version, 'current_release_id': current['release_id'] if current else None,
+                        'releases': versions})
+    return {'agents': entries,
         'models': [{'id': str(m.id), 'name': m.name} for m in models], 'worker_online': online,
         'adapter_version': ADAPTER_VERSION, 'grader_version': GRADER_VERSION, 'dimensions': list(DIMENSIONS),
         'scope': '审稿沙箱：仅本次论文材料、冻结Skill和包内资料，无生产文件、记忆或联网权限。'}
@@ -116,7 +138,10 @@ def create_run(db, ctx, body):
     if not REQUIRED.issubset(ctx.permissions):
         fail(403, 'FORBIDDEN', '需要评测、专家与Skill使用权限')
     db.scalar(select(Membership).where(Membership.id == ctx.member.id).with_for_update())
-    stamp = digest(body.model_dump(mode='json', exclude={'client_request_id'}))
+    exclude = {'client_request_id'}
+    if body.expert_release_id is None:
+        exclude.add('expert_release_id')
+    stamp = digest(body.model_dump(mode='json', exclude=exclude))
     previous = db.scalar(select(Run).where(Run.org_id == ctx.org_id, Run.owner_id == ctx.member.id,
         Run.client_request_id == body.client_request_id))
     if previous:
@@ -130,9 +155,20 @@ def create_run(db, ctx, body):
         fail(409, 'EVALUATION_GRADER_CHANGED', '请以当前评分规则发布新题库版本')
     agent = db.scalar(select(Agent).where(Agent.id == body.agent_id, Agent.org_id == ctx.org_id))
     model = db.scalar(select(ModelConfig).where(ModelConfig.id == body.model_id, ModelConfig.org_id == ctx.org_id))
-    if not agent or agent.executor_key != 'workbuddy':
+    if not agent or agent.executor_key != 'workbuddy' or agent.deleted_at or not agent.is_visible or not agent.is_enabled:
         fail(409, 'EVALUATION_ADAPTER_UNSUPPORTED', '审稿沙箱目前支持已导入的WorkBuddy专家')
-    profile = definitions.snapshot(db, agent, ctx.permissions)
+    expert_releases.lock_agent(db, ctx.org_id, agent.id, shared=True)
+    db.refresh(agent)
+    if agent.deleted_at or not agent.is_visible or not agent.is_enabled or agent.executor_key != 'workbuddy':
+        fail(409, 'AGENT_UNAVAILABLE', '专家已隐藏、停用或不可用')
+    release_id = body.expert_release_id or agent.published_release_id
+    if release_id:
+        release = expert_releases.own(db, agent, release_id)
+        if release.snapshot['card']['expert_type'] != 'agent':
+            fail(409, 'EVALUATION_ADAPTER_UNSUPPORTED', '当前评测沙箱支持单专家发布版，团队请通过会话任务验收')
+        profile = expert_releases.profile(db, agent, release, ctx.permissions)
+    else:
+        profile = definitions.snapshot(db, agent, ctx.permissions)
     if not model or not model.is_enabled or model.model_type != 'chat':
         fail(409, 'MODEL_UNAVAILABLE', '请选择本组织已启用的对话模型')
     snapshot = {'adapter_version': ADAPTER_VERSION, 'grader_version': GRADER_VERSION, 'runtime_digest': runtime_digest(),
@@ -140,7 +176,7 @@ def create_run(db, ctx, body):
         'profile': profile, 'model': model_stamp(model), 'model_id': str(model.id),
         'environment': 'per-trial-memory-sandbox', 'seed_supported': False, 'model_artifact_pinned': False}
     snapshot['hash'] = digest(snapshot)
-    config = body.model_dump(mode='json', exclude={'client_request_id', 'dataset_id', 'agent_id', 'model_id', 'title', 'baseline_id'})
+    config = body.model_dump(mode='json', exclude={'client_request_id', 'dataset_id', 'agent_id', 'model_id', 'title', 'baseline_id', 'expert_release_id'})
     row = Run(org_id=ctx.org_id, owner_id=ctx.member.id, client_request_id=body.client_request_id,
         request_digest=stamp, dataset_id=dataset.id, baseline_id=body.baseline_id, agent_id=agent.id, model_id=model.id,
         execution_epoch=ctx.member.execution_epoch, title=body.title, snapshot=snapshot, config=config)
@@ -187,6 +223,7 @@ def run_public(db, row, detail=False):
     stamp = row.snapshot
     result['snapshot'] = {**{k: v for k, v in stamp.items() if k != 'profile'},
         'agent': {k: stamp['profile'].get(k) for k in ('id', 'key', 'name', 'version', 'executor_key')},
+        'expert_release': stamp['profile'].get('expert_release'),
         'skills': [{k: s.get(k) for k in ('key', 'name', 'version', 'sha256')} for s in stamp['profile'].get('skills', [])],
         'package_sha256': stamp['profile'].get('package', {}).get('sha256')}
     if detail:

@@ -86,6 +86,7 @@ class RunInput(Strict):
     client_request_id: UUID
     dataset_id: UUID
     agent_id: UUID
+    expert_release_id: UUID | None = None
     model_id: UUID
     title: str = Field(default='论文审稿专家评测', min_length=1, max_length=160)
     trials: int = Field(default=1, ge=1, le=5)

@@ -22,7 +22,7 @@ from app.models.entities import FileAsset
 from app.models.tasks import TaskAction
 from app.modules.agents.loop_contracts import Strict, ReflectInput
 from app.modules.agents.material_memory import MaterialNote
-from app.services import definition_catalog as definitions, chat_skills
+from app.services import definition_catalog as definitions, chat_skills, expert_releases, team_runs
 
 
 class Search(Strict):
@@ -79,6 +79,7 @@ class SkillInput(Strict):
 
 class LoadSkill(Strict):
     skill_key: str = Field(min_length=1, max_length=64)
+    release_id: UUID | None = None
 
 
 class PackageResource(Strict):
@@ -149,11 +150,12 @@ class ExportInput(Strict):
 TOOL_SCHEMAS = {'record_material_note': MaterialNote, 'web_search': Search, 'read_file': ReadFile, 'list_files': ListFiles, 'save_markdown': SaveFile,
                 'execute_skill': SkillInput, 'export_document': ExportInput,
                 'write_document_section': WriteDocumentSection, 'assemble_document': AssembleDocument,
-                'load_skill': LoadSkill, 'read_package_resource': PackageResource}
+                'load_skill': LoadSkill, 'read_package_resource': PackageResource, team_runs.TOOL: team_runs.TeamDispatch}
 TOOL_PERMISSIONS = {'record_material_note': {'files:read'}, 'web_search': set(), 'list_files': {'files:read'}, 'read_file': {'files:read'},
                     'save_markdown': {'files:write'}, 'execute_skill': {'skills:use'}, 'export_document': {'files:write'},
                     'write_document_section': {'files:write'}, 'assemble_document': {'files:write'},
-                    'load_skill': {'skills:use'}, 'read_package_resource': {'skills:use'}}
+                    'load_skill': {'skills:use'}, 'read_package_resource': {'skills:use'}, team_runs.TOOL: {'agents:use'},
+                    'csv_statistics': {'files:read', 'files:write', 'execution:sandbox_run'}}
 TOOL_DESCRIPTIONS = {
     'record_material_note': '保存可追溯材料笔记；arguments={source_action_id,quote,finding}。来源为本任务成功read_file动作，quote必须逐字来自该段原文，finding是待核实解读，不能当成已验证事实。',
     'web_search': '从 arxiv/crossref/wikipedia/github 检索公开资料。arguments={query,source,limit}，需用户允许联网；返回真实标题、摘要和来源链接。arxiv 普通关键词按 AND 组合，短语加双引号，也支持 all:/ti:/abs: 等原生布尔表达式；不要把年份当普通关键词。学术自然语言查询可选 crossref。空结果应简化检索条件或换源；来源连续失败或重复返回相同条目时必须换源。',
@@ -164,16 +166,41 @@ TOOL_DESCRIPTIONS = {
     'write_document_section': '独立纯文本生成一个完整章节并保存Markdown；arguments={title,instructions,target_characters,source_action_ids?}，target_characters为300..6000，来源为本任务成功web_search/read_file/record_material_note动作，省略则使用已有证据；附件保留文件hash与原文偏移；返回文件ID、hash及摘要，不在决策JSON中写正文。由执行权限策略决定是否确认。',
     'assemble_document': '按顺序读取本任务成功write_document_section动作的完整文件，组合成一篇Markdown；arguments={title,section_action_ids}，动作ID唯一，最多40节。返回完整文件ID、hash、长度，不使用截断观察。由执行权限策略决定是否确认。',
     'export_document': '将本任务已保存的完整Markdown导出DOCX/PDF；arguments={file_id,format}。也兼容已完成文稿子代理的{action_id,format}或{source_action_id,format}，来源三选一。由执行权限策略决定是否确认。',
-    'load_skill': '加载目录内一个Skill的冻结规程，不发起额外生成。arguments={skill_key}；随后按方法继续使用实际工具。',
-    'read_package_resource': '只读当前专家包或已获准Skill包的文本资源。arguments={path,skill_key?}；path使用package资源索引中的精确相对路径，不能使用服务器路径。'}
+    'load_skill': '加载目录内一个Skill的冻结规程，不发起额外生成。arguments={skill_key,release_id?}；候选附带 release_id 时必须原样提供。',
+    'read_package_resource': '只读当前专家包或已获准Skill包的文本资源。arguments={path,skill_key?}；path使用package资源索引中的精确相对路径，不能使用服务器路径。',
+    team_runs.TOOL: '提交受控团队批次。arguments={jobs:[{id,member_key,task,context,after,required}]}。'
+                    'member_key采用可用成员的key。一个批次最多6步，after是本批次成员任务ID。'
+                    '成员仅读显式材料及已完成依赖结果，无文件、联网和二次委派。'}
+
+
+def skill_in_expert_scope(row: Skill, profile: dict) -> bool:
+    return any(skill['id'] == str(row.id) for skill in profile.get('skills', []))
 
 
 # 只向模型列出权限允许且已有执行实现的工具、专家和纯文本技能。
-def available(db, org, allowed, *, profile=None):
+def available(db, org, allowed, *, profile=None, tool_scope=None, discover_catalog=True):
+    profile = profile or {}
+    published = bool(profile.get('expert_release'))
     tools = [{'name': key, 'description': TOOL_DESCRIPTIONS[key],
               'parameters': TOOL_SCHEMAS[key].model_json_schema() if key in TOOL_SCHEMAS else
                   {'type': 'object', 'properties': {}, 'additionalProperties': False}}
-             for key, permissions in TOOL_PERMISSIONS.items() if permissions.issubset(allowed)]
+             for key, permissions in TOOL_PERMISSIONS.items()
+             if key != 'csv_statistics' and permissions.issubset(allowed) and (tool_scope is None or key in tool_scope) and
+             (team_runs.enabled(profile) if key == team_runs.TOOL else not published or key in profile['tool_keys'])]
+    if tool_scope is not None:
+        return tools, [], []
+    if published:
+        agents = []
+        if 'agents:use' in allowed:
+            for role in expert_releases.team_members(profile):
+                try:
+                    definitions.check_snapshot(db, org, expert_releases.member_profile(profile, role), allowed)
+                except ModelCallError:
+                    continue
+                agents.append({'key': role['key'], 'name': role['name']})
+        skills = [{key: item[key] for key in ('key', 'name', 'description')} for item in profile['skills']
+                  if 'skills:use' in allowed and set(item['required_permissions']).issubset(allowed)]
+        return [item for item in tools if agents or item['name'] != team_runs.TOOL], agents, skills
     agents = [{'key': 'research', 'name': '资料分析子代理'}, {'key': 'reviewer', 'name': '独立审阅子代理'}]
     if 'skills:use' in allowed:
         member_keys = {item['key'] for item in (profile or {}).get('package', {}).get('agents', [])}
@@ -186,9 +213,15 @@ def available(db, org, allowed, *, profile=None):
                 agents.append({'key': row.key, 'name': row.name, 'description': row.description})
     skills = []
     if 'skills:use' in allowed:
-        skills = [{'key': row.key, 'name': row.name, 'description': row.description} for row in db.scalars(
-            select(Skill).where(Skill.org_id == org, Skill.is_enabled, Skill.is_visible, Skill.deleted_at.is_(None)))
-            if chat_skills.support(row)['chat_available'] and set(row.required_permissions).issubset(allowed)]
+        skills = [{key: item[key] for key in ('key', 'name', 'description')} for item in profile.get('skills', [])
+                  if set(item['required_permissions']).issubset(allowed)]
+        if discover_catalog:
+            from types import SimpleNamespace
+
+            skills.extend({key: item[key] for key in ('key', 'name', 'description')}
+                          for item in chat_skills.choices(db, SimpleNamespace(org_id=org, permissions=allowed))
+                          if item['chat_available'] and (item.get('runtime') or {}).get('mode') != 'tool_guided'
+                          and item['key'] not in {entry['key'] for entry in skills})
     return tools, agents, skills
 
 
@@ -211,11 +244,40 @@ def frozen_skill(db, run, row):
             .order_by(TaskAction.position)):
         if previous.arguments.get('_skill'):
             candidates.append(previous.arguments['_skill'])
-    return next((saved for saved in candidates if saved.get('id') == str(row.id)), None) or chat_skills.freeze(row)
+    if saved := next((saved for saved in candidates if saved.get('id') == str(row.id)), None):
+        return saved
+    if row.uses_releases:
+        from app.services.skill_releases import find, snapshot
+        release = find(db, row, row.active_release_id)
+        if not release or release.revoked_at:
+            raise ModelCallError('SKILL_RELEASE_UNAVAILABLE', '该技能暂无可用的发布版本')
+        return snapshot(release)
+    return chat_skills.freeze(row)
 
 
 # 验证参数并在事务内冻结定义，模型不能自行传入内部指令快照或动态执行器。
 def validate_action(db, run, action, allowed):
+    from app.modules.skills import guided
+
+    if action.name == 'csv_statistics':
+        bound = run.request.get('_sandbox_input')
+        if (action.action != 'tool' or not bound or run.request.get('_selection', {}).get('action') != action.name
+                or not TOOL_PERMISSIONS[action.name].issubset(allowed)
+                or action.arguments != {key: value for key, value in bound.items() if not key.startswith('_')}):
+            raise ModelCallError('TASK_TOOL_ARGUMENTS', 'CSV 计算需要成员显式选定并固定一份原件')
+        return dict(bound)
+    workflow = guided.bound(run.request)
+    sources = None
+    if workflow:
+        guided.check_action(run, action.action, action.name, action.arguments)
+        scope, sources = guided.policy_tools(db, run.org_id, run.request, run.state)
+        if action.action == 'tool' and action.name not in scope:
+            raise ModelCallError('TASK_TOOL_ARGUMENTS', '组织策略限制当前工具')
+    root = run.request.get('_expert') or {}
+    published = bool(root.get('expert_release'))
+    if (published and action.action == 'tool' and action.name not in root['tool_keys']
+            and action.name != team_runs.TOOL):
+        raise ModelCallError('TASK_TOOL_ARGUMENTS', '此工具未纳入专家的发布版本')
     if action.name == 'read_knowledge_excerpt' and action.action == 'tool':
         refs = run.request.get('handoff', {}).get('refs', [])
         number = action.arguments.get('number')
@@ -233,6 +295,8 @@ def validate_action(db, run, action, allowed):
             values = ReflectInput.model_validate(arguments).model_dump(mode='json', exclude_none=True)
             if action.content and action.content != values.get('candidate'):
                 raise ValueError('反思正文冲突')
+            if workflow:
+                guided.check_candidate(workflow, values)
             return values
         except (ValidationError, ValueError):
             raise ModelCallError('TASK_REFLECTION_ARGUMENTS',
@@ -240,14 +304,19 @@ def validate_action(db, run, action, allowed):
                 'arguments={"candidate":"完整交付正文"}或{"candidate_file_id":"已保存Markdown文件UUID"}二选一；arguments.candidate 必须为1至30000字符的非空字符串，'
                 '不要提供passed或其他参数；content若存在须与candidate完全相同。') from None
     try:
+        if action.action == 'tool' and action.name == team_runs.TOOL:
+            return team_runs.validate(db, run, action.arguments, allowed)
         if action.action == 'delegate':
+            if team_runs.enabled(root):
+                raise ModelCallError('TASK_TOOL_ARGUMENTS', '并行团队请通过 delegate_team 派发成员任务')
             values = Delegate.model_validate(action.arguments).model_dump(mode='json')
-            if action.name not in {'research', 'reviewer'} or run.request.get('_selection', {}).get('action') == 'delegate':
-                if 'skills:use' not in allowed:
+            saved = next((item for item in expert_releases.team_members(root) if item['key'] == action.name), None)
+            if published and (not saved or 'agents:use' not in allowed):
+                raise ValueError()
+            if published or action.name not in {'research', 'reviewer'} or run.request.get('_selection', {}).get('action') == 'delegate':
+                if not published and 'skills:use' not in allowed:
                     raise ValueError()
                 row = definitions.by_key(db, run.org_id, action.name)
-                root = run.request.get('_expert') or {}
-                saved = next((item for item in root.get('package', {}).get('agents', []) if item['key'] == row.key), None)
                 if not row.is_visible and not saved:
                     raise ValueError()
                 if row.executor_key not in {'manuscript', 'workbuddy'} or row.key == root.get('key'):
@@ -255,9 +324,7 @@ def validate_action(db, run, action, allowed):
                 if saved:
                     if str(row.id) != str(saved['id']):
                         raise ValueError()
-                    values['_definition'] = {**root, **{key: saved[key] for key in
-                        ('id', 'key', 'name', 'version', 'instructions')},
-                        'package': {**root['package'], 'agent_name': saved.get('source_name', row.key)}}
+                    values['_definition'] = expert_releases.member_profile(root, saved)
                     definitions.check_snapshot(db, run.org_id, values['_definition'], allowed)
                 else:
                     pinned = run.request.get('_selection', {}).get('_definition')
@@ -287,22 +354,62 @@ def validate_action(db, run, action, allowed):
         if action.name == 'record_material_note':
             from app.modules.agents.material_memory import freeze_note
             values['_material_note'] = freeze_note(db, run, values)
-        if action.name == 'web_search' and run.state.get('search_health', {}).get(values['source'], {}).get('blocked'):
-            raise ModelCallError('TASK_TOOL_ARGUMENTS', '此资料源已连续失败或没有新结果，本任务暂停该来源；请从 search_status 中选择未暂停来源，或向用户说明证据限制')
+        if action.name == 'web_search':
+            if sources is not None and values['source'] not in sources:
+                raise ModelCallError('TASK_TOOL_ARGUMENTS', '组织策略未允许该资料来源')
+            if run.state.get('search_health', {}).get(values['source'], {}).get('blocked'):
+                raise ModelCallError('TASK_TOOL_ARGUMENTS', '此资料源已连续失败或没有新结果，本任务暂停该来源；请从 search_status 中选择未暂停来源，或向用户说明证据限制')
         if action.name in {'execute_skill', 'load_skill'} or (action.name == 'read_package_resource' and values.get('skill_key')):
+            from app.modules.skills.discovery import allowed_candidate, materialize
+
+            if '_auto_skill_candidates' in run.request:
+                saved = next((item for item in run.request['_auto_skill_candidates'] if item['key'] == values['skill_key']
+                              and item['release_id'] == values.get('release_id')), None)
+                if action.name != 'load_skill' or not saved:
+                    raise ModelCallError('SKILL_AUTO_UNAVAILABLE', '只能加载本任务冻结的自动候选及其精确发布 ID')
+                allowed_candidate(db, run, saved, allowed)
+                return {**values, '_skill': materialize(db, run.org_id, saved, allowed), '_auto_skill': True}
+            if published and values['skill_key'] not in {item['key'] for item in root['skills']}:
+                raise ValueError()
             row = db.scalar(select(Skill).where(Skill.org_id == run.org_id, Skill.key == values['skill_key'],
-                Skill.is_enabled, Skill.is_visible, Skill.deleted_at.is_(None)))
-            if not row or not chat_skills.support(row)['chat_available'] or not set(row.required_permissions).issubset(allowed):
+                Skill.is_enabled, Skill.deleted_at.is_(None)))
+            if not row:
+                raise ValueError()
+            linked = skill_in_expert_scope(row, root)
+            if not (linked or (row.is_visible and chat_skills.is_public(db, row))):
                 raise ValueError()
             values['_skill'] = frozen_skill(db, run, row)
-            if not set(values['_skill'].get('required_permissions', [])).issubset(allowed):
+            if values.get('release_id') and values['release_id'] != values['_skill'].get('release_id'):
+                raise ModelCallError('SKILL_VERSION_CHANGED', '技能绑定版本与请求不一致')
+            if guided.config(values['_skill']).get('mode') in {'tool_guided', 'stage'} and not (workflow or linked):
                 raise ValueError()
+            explicit = run.request.get('_selection', {}).get('_skill') or run.request.get('_default_skill') or {}
+            if values['_skill'].get('release_id') and not linked and not workflow and explicit.get('id') != str(row.id):
+                raise ModelCallError('SKILL_AUTO_UNAVAILABLE', '此技能仅能通过显式选版或冻结的自动候选使用')
+            if not values['_skill'].get('chat_available', True) and action.name == 'execute_skill':
+                raise ValueError()
+            if guided.is_guided(values['_skill']) and action.name == 'execute_skill':
+                raise ValueError()
+            check_skill_access(db, run, values['_skill'], allowed)
+            if not values['_skill'].get('_dependencies_used'):
+                values['_skill'] = materialize(db, run.org_id, values['_skill'], allowed)
             if action.name == 'load_skill' and len(values['_skill']['instructions']) > 24000:
                 raise ModelCallError('TASK_SKILL_TOO_LARGE', '技能正文超过本次方法加载上限，请拆分技能后重试')
         if action.name == 'read_package_resource':
             from app.modules.workbuddy.runtime import resource_text
             if values.get('skill_key'):
                 saved = values['_skill']
+                if saved.get('resource_index'):
+                    from app.services.skill_releases import resource
+
+                    selected = resource(db, run.org_id, saved, values['path'])
+                    previous = list(db.scalars(select(TaskAction.result).where(TaskAction.org_id == run.org_id,
+                        TaskAction.run_id == run.id, TaskAction.name == 'read_package_resource',
+                        TaskAction.status == 'completed')))
+                    if len(previous) >= 16 or sum(item.get('size', 0) for item in previous) + selected['size'] > 64000:
+                        raise ModelCallError('TASK_PACKAGE_RESOURCE_TOO_LARGE', '本任务的技能资源读取预算已用完')
+                    values['_versioned_resource'] = True
+                    return values
                 package = {'resources': saved.get('resources', {}),
                            'sha256': (saved.get('resource') or {}).get('sha256')}
             else:
@@ -317,12 +424,24 @@ def validate_action(db, run, action, allowed):
 
 # 每次真正调用前复核文件、技能或专家权限；撤销发生后不沿用旧授权快照。
 def check_access(db, run, action, allowed):
+    from app.modules.skills import guided
+
+    guided.check_action(run, action.kind, action.name, action.arguments)
+    root = run.request.get('_expert') or {}
+    published = bool(root.get('expert_release'))
+    if (published and action.kind == 'tool' and action.name not in root['tool_keys']
+            and not (action.name == team_runs.TOOL and team_runs.enabled(root))):
+        raise ModelCallError('TASK_ACCESS_REVOKED', '该工具不属于专家发布版本')
     if action.name == 'export_document' and (action.arguments.get('message_id') or action.arguments.get('conversation_file_id')):
         selected_export_source(db, run, action.arguments, allowed)
     needed = ({'rag:read'} if action.name == 'read_knowledge_excerpt' and run.request.get('handoff')
               else TOOL_PERMISSIONS.get(action.name, {'__unregistered__'}))
     if action.kind == 'tool' and not needed.issubset(allowed):
         raise ModelCallError('TASK_ACCESS_REVOKED', '当前工具使用权限已撤销')
+    if action.name == 'csv_statistics':
+        from app.modules.agents.sandbox_execution import check_access as check_sandbox
+
+        check_sandbox(db, run, action)
     if action.arguments.get('candidate_file_id') or (action.name == 'export_document' and action.arguments.get('file_id')):
         from app.modules.agents.document_workspace import artifact_metadata
         if action.kind == 'reflect' and 'files:read' not in allowed:
@@ -358,16 +477,24 @@ def check_access(db, run, action, allowed):
         validate_entries(db, run, materials)
     profile = action.arguments.get('_definition')
     if profile:
-        if 'skills:use' not in allowed:
+        if ('agents:use' if published else 'skills:use') not in allowed:
             raise ModelCallError('TASK_ACCESS_REVOKED', '专家技能使用权限已撤销')
         definitions.check_snapshot(db, run.org_id, profile, allowed)
     if skill := action.arguments.get('_skill'):
         check_skill_access(db, run, skill, allowed)
+        if action.arguments.get('_auto_skill'):
+            from app.modules.skills.discovery import allowed_candidate
+
+            allowed_candidate(db, run, skill, allowed)
 
 
 def check_skill_access(db, run, skill, allowed):
+    if skill.get('release_id'):
+        chat_skills.check_snapshot(db, run.org_id, skill, allowed)
+        return
     row = db.get(Skill, UUID(skill['id']))
     if ('skills:use' not in allowed or not row or row.org_id != run.org_id or not row.is_enabled or row.deleted_at
+            or not (skill_in_expert_scope(row, run.request.get('_expert') or {}) or chat_skills.is_public(db, row))
             or not set(row.required_permissions).issubset(allowed)
             or not set(skill.get('required_permissions', [])).issubset(allowed)):
         raise ModelCallError('TASK_ACCESS_REVOKED', '技能已停用或使用权限已撤销')
@@ -616,6 +743,7 @@ async def delegate(job, snapshot, action):
         result = await text_call(snapshot, child_instructions(profile), args['task'], args.get('context', ''),
                                  output_tokens=4096, max_characters=18000)
         return {**result, 'agent': profile['name'], 'agent_key': profile['key'],
+                **({'member_release_id': profile['expert_release']['release_id']} if 'expert_release' in profile else {}),
                 'definition_version': profile['version'], 'package_sha256': profile.get('package', {}).get('sha256'),
                 'execution_mode': 'bounded_role_delegation'}
     brief = {'title': args['title'], 'requirements': args['task'], 'kind': 'report', 'audience': '相关工作负责人',
@@ -655,9 +783,9 @@ def cached_search(job, arguments):
 
 # 从冻结的技能记录中选出允许展示的标识、版本和资源摘要作为工具观察。
 def loaded_skill_observation(saved):
-    return {'skill': {key: saved[key] for key in ('key', 'name', 'version', 'sha256')},
+    return {'skill': chat_skills.public_snapshot(saved),
             'loaded': True, 'base_path': saved.get('base_path', ''),
-            'resource_paths': sorted(saved.get('resources', {}))[:200],
+            'resource_paths': [item['path'] for item in saved.get('resource_index', [])] or sorted(saved.get('resources', {}))[:200],
             'note': '完整规程已加入后续模型的loaded_skill_methods；参考文件请按需读取。'}
 
 
@@ -673,6 +801,8 @@ async def execute(job, snapshot, action):
     await asyncio.to_thread(verify)
     from app.modules.agents import loop_model
     args, name = action['arguments'], action['name']
+    if action['kind'] == 'tool' and name == team_runs.TOOL:
+        return await team_runs.execute(job, snapshot, action)
     if action['kind'] == 'reflect':
         if args.get('candidate_file_id'):
             from app.modules.agents.document_workspace import reflect_file
@@ -715,10 +845,23 @@ async def execute(job, snapshot, action):
         return await getattr(document_workspace, name)(job, snapshot, action)
     if name == 'execute_skill':
         result = await loop_model.text_call(snapshot, args['_skill']['instructions'], args['task'], args.get('context', ''))
-        return {**result, 'skill': {key: args['_skill'][key] for key in ('key', 'name', 'version', 'sha256')}}
+        return {**result, 'skill': chat_skills.public_snapshot(args['_skill'])}
+    if name == 'csv_statistics':
+        from app.modules.agents.sandbox_execution import execute as run_sandbox
+
+        return await run_sandbox(job, action)
     if name == 'load_skill':
         return loaded_skill_observation(args['_skill'])
     if name == 'read_package_resource':
+        if args.get('_versioned_resource'):
+            from app.services.skill_releases import resource
+
+            def read_released():
+                with SessionFactory.begin() as db:
+                    run, _ = operation(db, job, action['id'])
+                    return resource(db, run.org_id, args['_skill'], args['path'])
+
+            return await asyncio.to_thread(read_released)
         return args['_resource']
     if name == 'export_document':
         if args.get('message_id') or args.get('conversation_file_id'):

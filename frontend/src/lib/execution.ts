@@ -29,7 +29,7 @@ export const taskPhaseLabels: Record<TaskPhase, string> = {
 export const toolNames: Record<string, string> = {
   read_knowledge_excerpt: '读取知识引文', record_material_note: '保存材料笔记', web_search: '公开资料检索', list_files: '查看文件空间', read_file: '读取文件', save_markdown: '保存 Markdown',
   execute_skill: '调用 Skill', export_document: '导出文稿', reflect: '独立反思检查',
-  research: '资料分析子代理', reviewer: '审阅子代理',
+  research: '资料分析子代理', reviewer: '审阅子代理', delegate_team: '团队成员委派',
   load_skill: '加载技能', read_package_resource: '读取包内参考',
   write_document_section: '撰写文档章节', assemble_document: '合并完整文稿',
 }

@@ -1,17 +1,30 @@
 /* 所有页面共用同一视口框架；聊天样式只负责消息和输入区，避免改变公共导航及页头的尺寸。 */
 .app-shell {
-  --sidebar-width: 240px;
   --topbar-height: 56px;
   --page-height: calc(100dvh - var(--topbar-height));
   --page-gutter: 32px;
   display: grid;
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, 360px) minmax(0, 1fr);
+  position: relative;
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
 }
 .app-shell.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
 .sidebar-collapsed .desktop-sidebar { display: none; }
+.sidebar-resize-handle {
+  position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--sidebar-width);
+  width: 10px; transform: translateX(-50%); cursor: col-resize; touch-action: none;
+}
+.sidebar-collapsed .sidebar-resize-handle { left: 0; transform: none; }
+.sidebar-resize-handle::after {
+  content: ''; position: absolute; inset-block: 0; left: calc(50% - 1px);
+  width: 2px; background: var(--accent); opacity: 0; pointer-events: none;
+}
+.sidebar-collapsed .sidebar-resize-handle::after { left: 0; }
+.sidebar-resize-handle:hover::after, .sidebar-resizing .sidebar-resize-handle::after { opacity: 1; }
+.sidebar-resize-handle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.sidebar-resizing { cursor: col-resize; user-select: none; }
 .sidebar {
   display: flex; flex-direction: column; position: static; height: 100%; min-height: 0;
   padding: 22px 12px 0; overflow: hidden;
@@ -42,11 +55,11 @@
 .capability-catalog { width: 100%; max-width: none; padding-inline: var(--page-gutter); }
 
 @media (max-width: 1100px) {
-  .app-shell { --sidebar-width: 220px; --page-gutter: 24px; }
+  .app-shell { --page-gutter: 24px; }
 }
 @media (max-width: 760px) {
   .app-shell { grid-template-columns: minmax(0, 1fr); --page-gutter: 16px; }
-  .desktop-sidebar { display: none; }
+  .desktop-sidebar, .sidebar-resize-handle { display: none; }
   .topbar { padding-inline: 10px; }
   .content-page, .management-page { padding-block: 24px 32px; }
 }

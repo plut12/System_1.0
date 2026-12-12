@@ -7,6 +7,8 @@ from typing import Annotated, Literal
 from uuid import UUID
 from pydantic import Field, JsonValue, create_model, model_validator
 from app.modules.base import ExtensionInput
+from app.modules.skills.contracts_runtime import SkillRuntime
+from app.modules.skills.discovery import DiscoveryConfig
 
 Label = Annotated[str, Field(min_length=1, max_length=120)]
 
@@ -42,6 +44,9 @@ class AgentIn(DefinitionIn):
 
 
 class SkillIn(DefinitionIn):
+    uses_releases: bool = False
+    runtime_config: SkillRuntime | None = None
+    discovery_config: DiscoveryConfig | None = None
     stage: Literal['planning', 'drafting', 'reviewing', 'custom'] = 'custom'
     input_schema: dict[str, JsonValue] = Field(default_factory=dict)
     output_schema: dict[str, JsonValue] = Field(default_factory=dict)
@@ -65,4 +70,5 @@ class RevisionPatch(ExtensionInput):
 
 # 未提供的字段省略默认值；显式传入 null 时仍按原非空类型校验。
 AgentPatch = create_model('AgentPatch', __base__=RevisionPatch, **{key: (field.rebuild_annotation(), None) for key, field in AgentIn.model_fields.items()})
-SkillPatch = create_model('SkillPatch', __base__=RevisionPatch, **{key: (field.rebuild_annotation(), None) for key, field in SkillIn.model_fields.items()})
+SkillPatch = create_model('SkillPatch', __base__=RevisionPatch, **{key: (field.rebuild_annotation(), None)
+    for key, field in SkillIn.model_fields.items() if key != 'uses_releases'})

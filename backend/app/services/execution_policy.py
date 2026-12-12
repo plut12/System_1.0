@@ -18,15 +18,17 @@ EFFECTS = {'read_knowledge_excerpt': 'read', 'record_material_note': 'read', 'we
     'write_document_section': 'personal_artifact', 'assemble_document': 'personal_artifact',
     'export_document': 'personal_artifact', 'list_files': 'read', 'read_file': 'read',
     'load_skill': 'read', 'read_package_resource': 'read', 'execute_skill': 'model',
-    'delegate': 'model', 'reflect': 'model'}
+    'delegate': 'model', 'delegate_team': 'model', 'reflect': 'model', 'csv_statistics': 'sandbox_compute'}
 
 
 class OrganizationPolicy(BaseModel):
     model_config = ConfigDict(extra='forbid')
     full_access_enabled: bool = True
+    allow_skill_discovery: bool = True
+    allow_sandbox_compute: bool = False
     allowed_sources: list[Literal['arxiv', 'crossref', 'wikipedia', 'github']] = Field(default_factory=lambda: list(SOURCES))
-    ask_effects: list[Literal['public_search', 'personal_artifact', 'read', 'model']] = Field(default_factory=list)
-    deny_effects: list[Literal['public_search', 'personal_artifact', 'read', 'model']] = Field(default_factory=list)
+    ask_effects: list[Literal['public_search', 'personal_artifact', 'read', 'model', 'sandbox_compute']] = Field(default_factory=list)
+    deny_effects: list[Literal['public_search', 'personal_artifact', 'read', 'model', 'sandbox_compute']] = Field(default_factory=list)
     restricted_external: Literal['ask', 'deny'] = 'ask'
 
 
@@ -43,6 +45,15 @@ def choices(db, org_id, allowed):
     return {'allowed_modes': ['default', 'full_access'] if full else ['default'],
             'unavailable_reason': None if full else '组织未开放完全访问或当前角色未获授权',
             'org_policy_revision': org.execution_policy_revision}
+
+
+def check_mode_choice(db, ctx, mode, acknowledged):
+    options = choices(db, ctx.org_id, ctx.permissions)
+    if mode not in options['allowed_modes']:
+        fail(403, 'FULL_ACCESS_UNAVAILABLE', options['unavailable_reason'])
+    if mode == 'full_access' and not acknowledged:
+        fail(422, 'PERMISSION_ACK_REQUIRED', '开启完全访问需要明确确认当前授权范围')
+    return options
 
 
 # 校验客户端看到的权限修订号与会话一致，再固定本轮模式、组织版本和选择来源，保护历史执行语义。
@@ -106,6 +117,12 @@ def evaluate_action(db, run, name, arguments, action_id, *, state=None):
         decision, source, reason = 'deny', 'org_policy', 'UNREGISTERED_EFFECT'
     elif effect in policy.deny_effects:
         decision, source, reason = 'deny', 'org_policy', 'ORGANIZATION_DENIED'
+    elif effect == 'sandbox_compute':
+        if not policy.allow_sandbox_compute or {'read', 'personal_artifact'} & set(policy.deny_effects):
+            decision, source, reason = 'deny', 'org_policy', 'SANDBOX_COMPUTE_DENIED'
+        else:
+            decision, reason = 'ask', 'SANDBOX_COMPUTE_CONFIRMATION'
+            scope = {'kind': 'sandbox_compute', 'input_sha256': arguments.get('sha256')}
     elif effect == 'public_search' and scope['source'] not in policy.allowed_sources:
         decision, source, reason = 'deny', 'org_policy', 'SOURCE_NOT_ALLOWED'
     elif effect == 'public_search' and restricted and policy.restricted_external == 'deny':
@@ -123,7 +140,7 @@ def evaluate_action(db, run, name, arguments, action_id, *, state=None):
                 and grant.get('scope') == scope and grant.get('restricted') == restricted
                 and grant.get('run_id') == str(run.id)
                 and (grant.get('action_id') == str(action_id) and grant.get('arguments_sha256') == digest
-                     or grant.get('action_id') is None and not restricted)):
+                     or grant.get('action_id') is None and not restricted and effect != 'sandbox_compute')):
             decision, source, reason = 'allow', grant['source'], 'EXPLICIT_USER_APPROVAL'
             break
     return {'decision': decision, 'source': source, 'reason': reason, 'effect': effect, 'scope': scope, 'capability': name,
@@ -156,6 +173,8 @@ def grant_action(db, run, row, state, once):
     result = evaluate_action(db, run, row.name if row.kind == 'tool' else row.kind, row.arguments, row.id, state=state)
     if result['decision'] == 'deny':
         fail(403, 'EXECUTION_POLICY_DENIED', '当前策略禁止此操作，用户许可不能覆盖')
+    if result['effect'] == 'sandbox_compute' and not once:
+        fail(422, 'TASK_RESPONSE_INVALID', '隔离计算只支持仅允许这次或拒绝')
     grant = {key: result[key] for key in ('effect', 'scope', 'capability', 'arguments_sha256', 'policy_version', 'org_policy_revision', 'restricted')}
     grant.update(run_id=str(run.id), action_id=str(row.id) if once or result['restricted'] else None,
                  expires_at=(datetime.now(UTC) + timedelta(hours=24)).isoformat(),
@@ -182,21 +201,25 @@ def preflight_agent(db, run, effect, allowed):
 
 
 # 为普通聊天复用运行权限检查，使用当前成员的有效权限复核已固定的策略。
-def check_chat(db, org_id, owner_id, snapshot):
+def check_chat(db, org_id, owner_id, snapshot, skill=None):
     from types import SimpleNamespace
     from app.services.agent_runs import permissions
     run = SimpleNamespace(org_id=org_id, owner_id=owner_id, permission_snapshot=snapshot or {})
-    check_run(db, run, permissions(db, org_id, owner_id))
+    allowed = permissions(db, org_id, owner_id)
+    check_run(db, run, allowed)
+    if skill:
+        from app.services.chat_skills import check_snapshot
+        check_snapshot(db, org_id, skill, allowed)
 
 
 # 在新的短事务里取得组织锁并设置成员范围，为已开始的聊天重新检查权限。
-def check_chat_live(org_id, owner_id, snapshot):
+def check_chat_live(org_id, owner_id, snapshot, skill=None):
     from app.core.db import SessionFactory, set_memory_scope
     from app.services.authorization import organization_lock
     with SessionFactory.begin() as db:
         organization_lock(db, org_id, shared=True)
         set_memory_scope(db, org_id, owner_id)
-        check_chat(db, org_id, owner_id, snapshot)
+        check_chat(db, org_id, owner_id, snapshot, skill)
 
 
 # 检查会话中未结束的规划、专家或问答运行，活动期间禁止切换执行权限模式。
@@ -225,11 +248,7 @@ def update_mode(db, ctx, ident, body):
     assert_idle(db, ctx, conversation)
     if conversation.permission_revision != body.expected_permission_revision:
         fail(409, 'PERMISSION_REVISION_CHANGED', '权限设置已改变，请刷新后重试')
-    options = choices(db, ctx.org_id, ctx.permissions)
-    if body.permission_mode not in options['allowed_modes']:
-        fail(403, 'FULL_ACCESS_UNAVAILABLE', options['unavailable_reason'])
-    if body.permission_mode == 'full_access' and not body.acknowledged:
-        fail(422, 'PERMISSION_ACK_REQUIRED', '开启完全访问需要明确确认当前授权范围')
+    options = check_mode_choice(db, ctx, body.permission_mode, body.acknowledged)
     if conversation.permission_mode != body.permission_mode:
         conversation.permission_mode = body.permission_mode
         conversation.permission_revision += 1

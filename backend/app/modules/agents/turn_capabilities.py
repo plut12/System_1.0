@@ -10,6 +10,23 @@ from app.core.errors import fail
 from app.integrations.models import ModelCallError
 from app.models.entities import Message
 from app.models.tasks import TaskAction, TaskRun
+from app.sandbox.contract import TOOL as CSV_TOOL
+
+
+class CSVSource(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Literal['local_node', 'workspace_entry']
+    node_id: UUID | None = None
+    entry_id: UUID | None = None
+    sha256: str | None = Field(None, pattern=r'^[0-9a-f]{64}$')
+
+    @model_validator(mode='after')
+    def strict_source(self):
+        if self.kind == 'local_node' and self.node_id and self.sha256 and not self.entry_id:
+            return self
+        if self.kind == 'workspace_entry' and self.entry_id and not self.node_id and not self.sha256:
+            return self
+        raise ValueError('请选择精确的项目文件或设备文件版本')
 
 
 class TurnSelection(BaseModel):
@@ -18,14 +35,18 @@ class TurnSelection(BaseModel):
     key: str = Field(min_length=1, max_length=100)
     definition_id: UUID | None = None
     version: int | None = Field(default=None, ge=1)
+    release_id: UUID | None = None
     source_message_id: UUID | None = None
     source_file_id: UUID | None = None
     search_source: Literal['crossref', 'arxiv', 'wikipedia', 'github'] | None = None
     parent_id: UUID | None = None
     parent_version: int | None = Field(default=None, ge=1)
+    source: CSVSource | None = None
 
     @model_validator(mode='after')
     def validate_reference(self):
+        if self.release_id and self.kind not in {'expert', 'skill', 'review'}:
+            raise ValueError('该能力选择不能指定发布版本')
         if self.kind == 'tool':
             if self.definition_id or self.version:
                 raise ValueError('工具应使用已注册的工具标识')
@@ -37,29 +58,32 @@ class TurnSelection(BaseModel):
             raise ValueError('只有导出工具可指定稿件来源')
         if self.search_source and (self.kind != 'tool' or self.key != 'web_search'):
             raise ValueError('只有资料检索可指定检索来源')
+        if self.source and (self.kind != 'tool' or self.key != CSV_TOOL):
+            raise ValueError('只有 CSV 统计支持选择此类来源')
         return self
 
 
-def resolve_method(db, ctx, selection):
+def resolve_method(db, ctx, selection, *, mode='ask'):
     from app.services import chat_skills, definition_catalog
     from app.api.deps import require
     from app.models.catalog import Agent
-    skill = chat_skills.resolve(db, ctx, selection.definition_id, visible=True)
-    if skill.key != selection.key or skill.version != selection.version:
+    skill = chat_skills.resolve(db, ctx, selection.definition_id, visible=True, release_id=selection.release_id, mode=mode)
+    if skill['key'] != selection.key or skill['version'] != selection.version:
         fail(409, 'CAPABILITY_CHANGED', '指定技能已变化，请重新选择')
     if selection.parent_id:
         require(ctx, 'agents:use')
         parent = definition_catalog.own(db, Agent, ctx.org_id, selection.parent_id)
         skills = definition_catalog.linked(db, parent)
         if (parent.version != selection.parent_version or not parent.is_visible or parent.executor_key != 'manuscript'
-                or not definition_catalog.executable(parent, skills, ctx.permissions) or skill not in skills):
+                or not definition_catalog.executable(parent, skills, ctx.permissions)
+                or not any(item.id == selection.definition_id for item in skills)):
             fail(409, 'CAPABILITY_CHANGED', '专家与所选操作的关联已变化，请重新选择')
-    if selection.kind == 'review' and skill.stage != 'reviewing':
+    if selection.kind == 'review' and skill['stage'] != 'reviewing':
         fail(409, 'CAPABILITY_CHANGED', '所选操作不支持独立审校')
     return skill
 
 
-DIRECT_TOOLS = {'web_search', 'read_file', 'list_files', 'export-docx', 'export-pdf', 'save_markdown'}
+DIRECT_TOOLS = {'web_search', 'read_file', 'list_files', 'export-docx', 'export-pdf', 'save_markdown', CSV_TOOL}
 
 
 def source_message(db, conversation, ident, allowed):
@@ -114,7 +138,9 @@ def resolve(db, ctx, conversation, selection, content, attachment_ids):
             fail(403, 'FORBIDDEN', '缺少使用此工具所需的权限')
         if key == 'read_file' and len(attachment_ids) != 1:
             fail(422, 'CAPABILITY_INPUT', '请为本次读取选择一个文件')
-        if key != 'read_file' and attachment_ids:
+        if key == CSV_TOOL and len(attachment_ids) != (0 if selection.source else 1):
+            fail(422, 'CAPABILITY_INPUT', '请单独选择一份 CSV 附件、项目文件或设备文件')
+        if key not in {'read_file', CSV_TOOL} and attachment_ids:
             fail(422, 'CAPABILITY_INPUT', '此工具不使用草稿中的附件，请移除附件或更换能力')
         if key == 'web_search' and len(content) > 300:
             fail(422, 'CAPABILITY_INPUT', '检索词最多 300 个字符')
@@ -131,24 +157,31 @@ def resolve(db, ctx, conversation, selection, content, attachment_ids):
                 fail(422, exc.code, exc.message)
         return {**request, 'action': action, 'name': tool.name}
     if kind in {'skill', 'review'}:
-        skill = resolve_method(db, ctx, selection)
+        from app.modules.skills.guided import is_guided
+        skill = resolve_method(db, ctx, selection, mode='plan')
         if len(content) > 6000:
             fail(422, 'CAPABILITY_INPUT', '请将长篇原稿作为附件提交，任务要求最多 6000 字')
-        return {**request, 'action': 'execute_skill', 'name': skill.name, '_skill': chat_skills.freeze(skill)}
+        return {**request, 'action': 'skill_workflow' if is_guided(skill) else 'execute_skill',
+                'name': skill['name'], '_skill': skill}
+    from app.services import expert_releases
     row = definition_catalog.by_key(db, ctx.org_id, key)
-    if not row.is_visible or row.id != selection.definition_id or row.version != selection.version:
+    if not row.is_visible or row.id != selection.definition_id:
         fail(409, 'CAPABILITY_CHANGED', '专家已变更，请重新选择')
+    release, profile = expert_releases.launch(db, ctx, row, selection.release_id, lock=True)
+    if (release.definition_revision if release else row.version) != selection.version:
+        fail(409, 'CAPABILITY_CHANGED', '专家已变更，请重新选择')
+    if release:
+        request['release_id'] = str(release.id)
     if reason := definition_catalog.turn_unavailable_reason(row, ctx.permissions):
         fail(403, 'FORBIDDEN', reason)
     if row.executor_key.startswith('academic_'):
-        definition_catalog.snapshot(db, row, ctx.permissions)
         return {**request, 'action': 'workspace', 'name': row.name}
     if row.executor_key not in {'manuscript', 'workbuddy'}:
         fail(422, 'CAPABILITY_WORKSPACE', '此专家尚未接入对话执行')
     if row.executor_key == 'manuscript' and len(content) > 6000:
         fail(422, 'CAPABILITY_INPUT', '文稿要求最多 6000 字，长篇材料请用附件提交')
     return {**request, 'action': 'expert' if row.executor_key == 'workbuddy' else 'delegate',
-            'name': row.name, '_definition': definition_catalog.snapshot(db, row, ctx.permissions)}
+            'name': profile['name'], '_definition': profile}
 
 
 def direct_action(snapshot):
@@ -172,6 +205,8 @@ def direct_action(snapshot):
             args['message_id'] = selected['source_message_id']
     elif action == 'save_markdown':
         args = {'name': content.splitlines()[0][:80], 'content': content}
+    elif action == CSV_TOOL:
+        args = {key: value for key, value in snapshot['request']['_sandbox_input'].items() if not key.startswith('_')}
     return LoopAction(action='delegate' if action == 'delegate' else 'tool',
         name=selected['key'] if action == 'delegate' else action, arguments=args, summary=selected['name'])
 

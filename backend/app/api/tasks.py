@@ -99,3 +99,11 @@ def retry(run_id: UUID, request: Request, db: DB, ctx: CTX):
     row = runs.retry(db, ctx, run_id)
     audit(db, ctx, request, 'task.retry', 'task_run', row.id)
     return runs.public(db, row)
+
+
+@router.post('/task-runs/{run_id}/sandbox/reconcile')
+async def reconcile_sandbox(run_id: UUID, ctx: CTX):
+    from app.modules.agents.sandbox_execution import reconcile
+
+    require(ctx, 'chat:use')
+    return await reconcile(ctx.org_id, ctx.member.id, run_id)

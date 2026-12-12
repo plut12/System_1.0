@@ -154,7 +154,7 @@ def retire_revoked(db: Session, org: UUID, owner: UUID, epoch: int) -> None:
     from datetime import UTC, datetime
     from app.models.agents import AgentRun, AgentJob, AgentStep
     from app.models.tasks import TaskRun, TaskJob, TaskAction
-    from app.services import agent_runs, task_runs
+    from app.services import agent_runs, task_runs, team_runs
     for model, job_model, service, active in [
         (AgentRun, AgentJob, agent_runs, ['queued', 'running']),
         (TaskRun, TaskJob, task_runs, ['queued', 'running', 'waiting_input', 'waiting_plan', 'waiting_tool'])]:
@@ -166,9 +166,11 @@ def retire_revoked(db: Session, org: UUID, owner: UUID, epoch: int) -> None:
             # 撤权时外部动作可能已经发出。将进行中的动作记为结果未知，保留后续核对的依据。
             if isinstance(run, TaskRun):
                 run.revision += 1
+                team_runs.stop(db, run, 'cancelled', 'EXECUTION_REVOKED')
                 for action in db.scalars(select(TaskAction).where(TaskAction.run_id == run.id, TaskAction.status == 'running')):
                     action.status = 'failed'
-                    action.result = {**action.result, 'code': 'EXECUTION_REVOKED', 'external_outcome': 'external_outcome_unknown'}
+                    action.result = {**action.result, 'code': 'EXECUTION_REVOKED',
+                        **({'external_outcome': 'external_outcome_unknown'} if action.name != team_runs.TOOL else {})}
             else:
                 for step in db.scalars(select(AgentStep).where(AgentStep.run_id == run.id, AgentStep.status == 'running')):
                     step.status = 'failed'

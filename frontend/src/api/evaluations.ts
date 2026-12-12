@@ -1,5 +1,6 @@
 // 封装评测题库、运行、试次、复核和基线对比接口，以及评测页面使用的数据类型。
 import { api } from './client'
+import type { ExpertReleaseSummary } from './agents'
 
 export interface EvalAssertion { id: string; label: string; kind: string; values: string[]; required: boolean; passed?: boolean; evidence?: string[]; grader_version?: string }
 export interface EvalSource { role: 'manuscript' | 'review'; url: string; sha256: string; attribution: string; locator: string; license: string }
@@ -16,12 +17,16 @@ export interface EvalTrial {
 export interface EvalSnapshot {
   hash: string; adapter_version: string; grader_version: string; runtime_digest: string; dataset_hash: string; dataset_name: string; dataset_version: number
   agent: { id: string; key: string; name: string; version: number }; model: { name: string; model_name: string; provider: string }; package_sha256?: string
+  expert_release?: ExpertReleaseSummary | null
 }
 export interface EvalRun {
   id: string; title: string; dataset_id: string; agent_id: string; model_id: string; baseline_id: string | null; status: string; verdict: string; is_baseline: boolean
   config: Record<string, number>; metrics: Record<string, number | string | null>; snapshot: EvalSnapshot; created_at: string; trials?: EvalTrial[]
 }
-export interface EvalOptions { agents: { id: string; key: string; name: string; version: number }[]; models: { id: string; name: string }[]; worker_online: boolean; adapter_version: string; scope: string; dimensions: string[] }
+export interface EvalOptions {
+  agents: { id: string; key: string; name: string; version: number; current_release_id?: string | null; releases?: ExpertReleaseSummary[] }[]
+  models: { id: string; name: string }[]; worker_online: boolean; adapter_version: string; scope: string; dimensions: string[]
+}
 export interface EvalComparison { baseline: EvalRun; candidate: EvalRun; note: string; pairs: { case_id: string; trial_index: number; baseline: EvalTrial | null; candidate: EvalTrial }[] }
 export interface EvalPage<T> { items: T[]; total: number; page: number; page_size: number }
 const base = '/evaluations'

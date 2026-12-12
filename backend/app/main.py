@@ -15,9 +15,10 @@ from app.core.request_metrics import BatchLogWriter, RequestMetricsMiddleware
 from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 
-from app.api import admin, agents, auth, chat, files, models, observability, memory, rag, skills, catalog_admin, tools, capability_library
+from app.api import admin, agents, auth, chat, files, models, observability, memory, rag, skills, catalog_admin, tools, capability_library, skill_market
 from app.api import tasks, academic, capability_packages
 from app.api import connectors, knowledge_access, evaluations, workspaces
+from app.api import native_workspace_files
 from app.core.config import get_settings
 from app.core.db import engine
 from app.models.entities import RequestLog
@@ -50,7 +51,7 @@ async def lifespan(app):
         await asyncio.to_thread(request_log_writer.stop)
 
 
-app = FastAPI(lifespan=lifespan, title=settings.app_name, version="1.0.0", docs_url="/docs" if settings.environment != "production" else None,
+app = FastAPI(lifespan=lifespan, title=settings.app_name, version="1.0.1", docs_url="/docs" if settings.environment != "production" else None,
               redoc_url=None, openapi_url="/openapi.json" if settings.environment != "production" else None)
 app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_credentials=True,
                    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
@@ -133,5 +134,5 @@ def ready():
 
 
 for router in [auth.router, chat.router, tasks.router, files.router, workspaces.router, connectors.router, admin.router, catalog_admin.router, observability.router, models.router, memory.router,
-               rag.router, knowledge_access.router, skills.router, agents.router, tools.router, capability_library.router, academic.router, capability_packages.router, evaluations.router]:
+               rag.router, knowledge_access.router, skills.router, skill_market.router, agents.router, tools.router, capability_library.router, academic.router, capability_packages.router, evaluations.router, native_workspace_files.router]:
     app.include_router(router, prefix="/api/v1")

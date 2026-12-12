@@ -5,7 +5,7 @@ import { permissionLabel } from '../api/executionPermissions'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { Check, Circle, ListChecks, LoaderCircle, RotateCcw, Square, GitBranch } from 'lucide-vue-next'
 import { useMessage } from 'naive-ui'
-import { cancelTask, getTask, respondTask, retryTask, type TaskQuestion, type TaskResponse, type TaskRun } from '../api/tasks'
+import { cancelTask, getTask, reconcileSandbox, respondTask, retryTask, type TaskQuestion, type TaskResponse, type TaskRun, type TeamMemberRun } from '../api/tasks'
 import type { Attachment } from '../api/conversation'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import ArtifactCard from './ArtifactCard.vue'
@@ -19,6 +19,9 @@ const toast = useMessage(), run = ref<TaskRun | null>(null)
 const error = ref(''), saving = ref(false), note = ref(''), answers = ref<Record<string, string | string[]>>({})
 const customAnswers = ref<Record<string, string>>({})
 const container = ref<HTMLElement>()
+const memberLabels: Record<TeamMemberRun['status'], string> = {
+  queued: '等待执行', running: '正在执行', completed: '已完成', failed: '失败', blocked: '依赖未完成', cancelled: '已取消',
+}
 interface ReportSources {
   source_id: string
   items: { number: number; title: string; document_version: number; locator: string; excerpt: string }[]
@@ -38,6 +41,13 @@ let epoch = 0, timer: ReturnType<typeof setTimeout> | undefined
 const steps = computed(() => run.value ? taskExecutionSteps(run.value) : [])
 // 从运行快照统计已完成的子任务。
 const completedTasks = computed(() => run.value?.state.tasks.filter(task => task.status === 'completed').length || 0)
+const fileContract = computed(() => run.value?.skill_workflow?.output.kind === 'artifact' || !!run.value?.sandbox)
+const delivered = computed(() => fileContract.value && run.value?.status === 'completed')
+const displayedArtifacts = computed(() => {
+  const state = run.value?.state
+  if (!state) return []
+  return delivered.value ? state.artifacts.filter(file => state.final_file_ids?.includes(file.id)) : state.artifacts
+})
 // 从当前运行推导阶段，尚未加载时保留空值。
 const phase = computed(() => run.value ? taskPhase(run.value) : undefined)
 // 查找当前正在执行或等待处理的任务。
@@ -118,12 +128,12 @@ function selected(question: TaskQuestion, option: string) {
   return Array.isArray(value) ? value.includes(option) : value === option
 }
 /** 停止或重试真实后台任务，接口成功后再刷新卡片。 */
-async function control(retry = false) {
+async function control(retry: boolean | 'reconcile' = false) {
   if (!run.value || saving.value) return
   const operation = epoch, id = props.runId
   saving.value = true
   try {
-    const value = await (retry ? retryTask(id) : cancelTask(id))
+    const value = await (retry === 'reconcile' ? reconcileSandbox(id) : retry ? retryTask(id) : cancelTask(id))
     if (operation === epoch) { accept(value); if (timer) clearTimeout(timer); if (retry) timer = setTimeout(load, 300) }
   } catch (e) { if (operation === epoch) toast.error((e as Error).message) }
   finally { if (operation === epoch) saving.value = false }
@@ -141,6 +151,11 @@ onUnmounted(() => { epoch++; if (timer) clearTimeout(timer) })
     <p v-if="error" class="task-error" role="alert">{{ error }} <button type="button" @click="load">重新连接</button></p>
     <template v-if="run">
       <header class="task-header"><div><GitBranch :size="17" /><strong>{{ title || '任务执行' }}</strong><span class="task-status" role="status">{{ labels[run.status] || run.status }}</span></div><small v-if="run.state.tasks.length">已完成 {{ completedTasks }} / {{ run.state.tasks.length }} 项</small></header>
+      <p v-if="run.skill_workflow" class="task-muted" aria-label="技能发布版本">{{ run.skill_workflow.name }} · 发布 v{{ run.skill_workflow.release_no }}</p>
+      <p v-for="method in run.auto_skills" :key="method.release_id" class="task-muted">自动加载 {{ method.name }} · 发布 v{{ method.release_no }}</p>
+      <p v-if="run.sandbox_reconcile" class="task-muted">等待核查原沙箱尝试是否已停止和回收。</p>
+      <button v-if="run.sandbox_reconcile" type="button" :disabled="saving" @click="control('reconcile')">核查原沙箱尝试</button>
+      <p v-if="run.skill_workflow?.denied_tools.includes('web_search')" class="task-muted">已拒绝公开检索。本任务继续使用获准的材料。</p>
       <p v-if="run.evidence_progress">知识引文 · 已选择 {{ run.evidence_progress.selected }} 条 · 已读取 {{ run.evidence_progress.read }} 条 · 报告已引用 {{ run.evidence_progress.cited }} 条
         <button type="button" @click="inspectSources">{{ originals ? '收起引文' : '核对原文' }}</button></p>
       <section v-if="originals" aria-label="报告原文引文">
@@ -151,12 +166,22 @@ onUnmounted(() => { epoch++; if (timer) clearTimeout(timer) })
       <ExecutionTimeline :status="executionState(run.status)" :status-text="taskCurrentLabel(run)" :steps="steps" :active-file-id="activeFileId" @preview="emit('preview', $event)">
         <TaskEventTrace :run="run" />
       </ExecutionTimeline>
+      <details v-if="run.team_members?.length" class="task-run-details">
+        <summary>团队成员任务 · 已完成 {{ run.team_members.filter(member => member.status === 'completed').length }} / {{ run.team_members.length }} 项</summary>
+        <ul class="task-events">
+          <li v-for="member in run.team_members" :key="member.id">
+            <strong>{{ member.member_name }} · {{ member.step_key }}</strong>
+            <span>{{ memberLabels[member.status] }} · {{ member.required ? '必需' : '可选' }}<template v-if="member.after.length"> · 依赖 {{ member.after.join('、') }}</template><template v-if="member.attempts"> · 尝试 {{ member.attempts }} 次</template></span>
+          </li>
+        </ul>
+      </details>
 
       <div v-if="run.state.tasks.length" class="task-plan">
-        <div class="task-plan-title"><ListChecks :size="16" /><strong>{{ run.state.plan_approval === 'automatic' ? '专家工作清单' : '任务清单' }}</strong><small>版本 {{ run.state.plan_version }}<template v-if="run.state.plan_approval !== 'automatic'"> · {{ run.state.approved_version === run.state.plan_version ? '已确认' : '待确认' }}</template></small></div>
+        <div class="task-plan-title"><ListChecks :size="16" /><strong>{{ run.state.plan_approval === 'automatic' && !run.skill_workflow ? '专家工作清单' : '任务清单' }}</strong><small>版本 {{ run.state.plan_version }}<template v-if="run.state.plan_approval !== 'automatic'"> · {{ run.state.approved_version === run.state.plan_version ? '已确认' : '待确认' }}</template></small></div>
         <ol><li v-for="item in run.state.tasks" :key="item.id" :class="item.status"><Check v-if="item.status === 'completed'" :size="16" /><LoaderCircle v-else-if="item.status === 'running' && !terminal" class="task-spinner" :size="15" /><Circle v-else :size="15" /><div><strong>{{ item.title }}</strong><small>{{ item.acceptance }}</small></div></li></ol>
       </div>
-      <form v-if="run.status === 'waiting_input'" class="task-interrupt" aria-label="补充任务信息" @submit.prevent="respond('answer')">
+      <p v-if="run.expert?.revoked && !terminal" class="task-error" role="status">此专家版本已撤回。可以停止当前任务。</p>
+      <form v-else-if="run.status === 'waiting_input'" class="task-interrupt" aria-label="补充任务信息" @submit.prevent="respond('answer')">
         <h4>补充任务信息</h4><p>{{ run.state.pending?.summary }}</p>
         <fieldset v-for="question in run.state.pending?.questions" :key="question.id"><legend>{{ question.text }}<small v-if="question.multiple">（可多选）</small></legend>
           <label v-for="option in question.options" :key="option" class="task-option"><input :type="question.multiple ? 'checkbox' : 'radio'" :name="`${run.id}-${question.id}`" :checked="selected(question, option)" :disabled="saving" @change="toggle(question, option, ($event.target as HTMLInputElement).checked)" /><span>{{ option }}</span></label>
@@ -172,12 +197,13 @@ onUnmounted(() => { epoch++; if (timer) clearTimeout(timer) })
       </form>
       <div v-else-if="run.status === 'waiting_tool'" class="task-interrupt" role="group" aria-label="工具调用许可">
         <h4>允许{{ toolNames[run.state.pending?.name || ''] || run.state.pending?.name }}？</h4><p>{{ run.state.pending?.summary }}</p><p v-if="run.state.pending?.authorization?.restricted" class="task-muted">已使用私有资料，请核对以下检索参数。本次许可仅覆盖当前动作与参数。</p><details class="task-tool-parameters" :open="!!run.state.pending?.authorization?.restricted"><summary>查看本次操作参数</summary><pre>{{ JSON.stringify(run.state.pending?.arguments, null, 2) }}</pre></details>
-        <div class="task-decisions"><button class="task-primary" type="button" :disabled="saving" @click="respond('allow_once')">仅允许这次</button><button v-if="!run.state.pending?.authorization?.restricted" type="button" :disabled="saving" @click="respond('allow_run')">{{ run.state.pending?.authorization?.scope?.source ? `本任务允许此来源（${run.state.pending.authorization.scope.source}）` : '本任务允许此工具' }}</button><button type="button" :disabled="saving" @click="respond('deny')">拒绝</button></div>
+        <p v-if="run.state.pending?.name === 'csv_statistics'" class="task-muted">{{ run.state.pending?.arguments?.name }} → 统计摘要.csv · 无网络 · 最长 30 秒</p>
+        <div class="task-decisions"><button class="task-primary" type="button" :disabled="saving" @click="respond('allow_once')">仅允许这次</button><button v-if="!run.state.pending?.authorization?.restricted && (!run.state.pending?.allowed_decisions || run.state.pending.allowed_decisions.includes('allow_run'))" type="button" :disabled="saving" @click="respond('allow_run')">{{ run.state.pending?.authorization?.scope?.source ? `本任务允许此来源（${run.state.pending.authorization.scope.source}）` : '本任务允许此工具' }}</button><button type="button" :disabled="saving" @click="respond('deny')">拒绝</button></div>
       </div>
-      <div v-if="run.state.artifacts.length" class="task-artifacts" aria-label="任务产物"><ArtifactCard v-for="file in run.state.artifacts" :key="file.id" :file="file" :active="activeFileId === file.id" label="任务产物" @preview="emit('preview', $event)" /></div>
+      <div v-if="displayedArtifacts.length" class="task-artifacts" :aria-label="delivered ? '正式交付' : '任务产物'"><ArtifactCard v-for="file in displayedArtifacts" :key="file.id" :file="file" :active="activeFileId === file.id" :label="delivered ? '正式交付' : fileContract ? '草稿产物' : '任务产物'" @preview="emit('preview', $event)" /></div>
       <div v-if="failure" class="task-error task-failure" role="alert"><p>{{ failure.message }}</p><p v-if="failure.code" class="task-error-code">错误代码：<code>{{ failure.code }}</code></p><p v-if="failure.diagnostic">{{ failure.diagnostic }}</p><p v-if="failure.context" class="task-context">{{ failure.context }}</p></div>
       <p v-if="run.status === 'cancelled'" class="task-muted">已停止，清单及已完成记录保留。</p>
-      <details class="task-run-details"><summary>运行详情</summary><p class="task-muted">{{ permissionLabel(run.permission_snapshot) }} · 已决策 {{ run.rounds }} 次<template v-if="run.round_limit"> · 上限 {{ run.round_limit }} 次</template></p>
+      <details class="task-run-details"><summary>运行详情</summary><p v-if="run.expert" class="task-muted">{{ run.expert.display_name }} · v{{ run.expert.release_no }}</p><p class="task-muted">{{ permissionLabel(run.permission_snapshot) }} · 已决策 {{ run.rounds }} 次<template v-if="run.round_limit"> · 上限 {{ run.round_limit }} 次</template></p>
       <p v-if="run.state.runtime?.research?.calls" class="task-muted" aria-label="检索预算">
         检索 {{ run.state.runtime.research.calls }} / {{ run.state.runtime.research.limit }} 轮 · 已有 {{ run.state.runtime.research.unique_sources }} 个不同来源
         <template v-if="run.state.runtime.research.closed"> · 已结束检索，使用已有资料整理成稿或说明缺口</template>

@@ -1,7 +1,7 @@
 """模型动作与人工恢复的受限契约，不接收可执行代码或任意函数名。"""
 from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from app.modules.agents.turn_capabilities import TurnSelection
 
@@ -36,6 +36,9 @@ class Strict(BaseModel):
 
 class TaskCreate(Strict):
     selection: TurnSelection | None = None
+    skill_arguments: dict[str, JsonValue] = Field(default_factory=dict, max_length=16)
+    expected_expert_release_id: UUID | None = None
+    expected_skill_release_id: UUID | None = None
     expected_workspace_revision: int | None = Field(default=None, ge=0, strict=True)
     expected_permission_revision: int | None = Field(default=None, ge=0, strict=True)
     client_request_id: UUID

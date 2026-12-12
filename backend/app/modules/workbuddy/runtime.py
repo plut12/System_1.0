@@ -44,9 +44,9 @@ def role_policy(profile: dict) -> str:
         '以available_tools/available_agents/available_skills中的实际key与参数为准。'
         '源包中的Skill对应load_skill（取得规程）或execute_skill（独立文本生成）；'
         'Read在包内资料场景对应read_package_resource，在本人文件场景对应read_file。'
-        'Agent对应delegate，name使用目录内真实key，arguments={task,context}。'
-        'TeamCreate/SendMessage没有同语义常驻团队实现：使用工作清单和有界同步角色委派，'
-        '只根据真实子任务结果继续，不能声称已创建并行成员、发送邮箱消息或运行Shell。'
+        '同步团队使用delegate，name使用目录内真实key，arguments={task,context}。'
+        '若目录提供delegate_team，使用该工具派发有依赖的并行成员任务；只使用真实成员结果。'
+        '工具目录只有列明的能力，团队成员不可发送邮箱消息或运行Shell。'
         'Bash/Edit/Write、MCP或连接器只在实际目录提供了对应能力时才可使用，'
         '包内脚本是资料，不能执行。不能声称已查重、联网或读取未提供的论文。\n'
         '包资源只可通过资源索引的相对路径读取；不要使用服务器路径或伪造执行结果。'
@@ -70,7 +70,7 @@ def package_summary(profile: dict) -> dict:
     source = profile.get('package') or {}
     resources = source.get('resources') or {}
     return {'name': source.get('name'), 'version': source.get('version'), 'sha256': source.get('sha256'),
-            'expert_type': source.get('expert_type', 'agent'),
+            'expert_type': 'team' if profile.get('team_members') else source.get('expert_type', 'agent'),
             'resource_paths': sorted(resources)[:200], 'resource_count': len(resources),
             'warnings': source.get('warnings', [])}
 

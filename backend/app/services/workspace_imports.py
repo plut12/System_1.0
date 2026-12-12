@@ -78,7 +78,27 @@ def report(db, batch):
     return {'id': batch.id, 'project_workspace_id': batch.project_workspace_id, 'status': status, 'items': items}
 
 
-def create_batch(db, space, body):
+def ensure_reference(db, space, item):
+    """用户再次选中同一版本时，重用原件并保证其目录条目仍可引用。调用方已锁定空间。"""
+    if item.status != 'completed':
+        return
+    asset = db.scalar(select(FileAsset).where(FileAsset.id == item.reserved_file_id,
+        FileAsset.org_id == space.org_id, FileAsset.owner_id == space.owner_id, ws.visible_file()))
+    if not asset:
+        fail(404, 'WORKSPACE_FILE_UNAVAILABLE', '已保存的文件版本不存在或不可用')
+    parts = path_parts(item.relative_path)
+    parent, _ = walk_parent(db, space, parts[:-1], create=True)
+    entry = ws.child(db, space, parent, parts[-1])
+    if entry and entry.file_id != asset.id:
+        fail(409, 'WORKSPACE_ENTRY_EXISTS', '项目路径已有其他条目')
+    if not entry:
+        entry = ws.add_entry(db, space, parent, parts[-1], asset=asset, source_kind='import')
+    item.entry_id = entry.id
+
+
+def create_batch(db, space, body, *, reference=False):
+    if reference and len(body.items) != 1:
+        fail(422, 'WORKSPACE_REFERENCE_COUNT', '请单独选择要引用的文件')
     if len({item.item_id for item in body.items}) != len(body.items):
         fail(422, 'WORKSPACE_DUPLICATE_ITEM', '导入项标识重复')
     manifest = sorted((str(item.item_id), item.relative_path, item.size_bytes, item.sha256) for item in body.items)
@@ -88,6 +108,8 @@ def create_batch(db, space, body):
     if existing:
         if existing.request_digest != digest:
             fail(409, 'REQUEST_CHANGED', '导入请求已用于另一份清单')
+        if reference:
+            ensure_reference(db, space, db.get(WorkspaceImportItem, (existing.id, body.items[0].item_id)))
         return report(db, existing)
     batch = WorkspaceImportBatch(org_id=space.org_id, owner_id=space.owner_id, project_workspace_id=space.id,
         client_request_id=body.client_request_id, request_digest=digest)

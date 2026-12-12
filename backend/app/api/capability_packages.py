@@ -29,10 +29,14 @@ async def archive_bytes(file: UploadFile) -> bytes:
 # 仅允许能力包管理员预览，在线程池中校验归档并返回定义清单。
 @router.post('/preview')
 async def preview(request: Request, db: DB, ctx: CTX, file: Annotated[UploadFile, File()],
-                  namespace: Annotated[str | None, Form()] = None):
-    packages.require_management(db, ctx)
+                  namespace: Annotated[str | None, Form()] = None,
+                  target_agent_id: Annotated[UUID | None, Form()] = None,
+                  target_skill_id: Annotated[UUID | None, Form()] = None,
+                  expected_version: Annotated[int | None, Form(ge=1)] = None):
+    packages.require_management(db, ctx, skill_only=not target_agent_id)
     content = await archive_bytes(file)
-    return await run_in_threadpool(packages.preview, db, ctx, content, file.filename or 'package.zip', namespace)
+    return await run_in_threadpool(packages.preview, db, ctx, content, file.filename or 'package.zip', namespace,
+                                   target_agent_id, expected_version, target_skill_id)
 
 
 # 将归档和预览时确认的摘要交给导入服务，成功后记录审计。
@@ -40,13 +44,18 @@ async def preview(request: Request, db: DB, ctx: CTX, file: Annotated[UploadFile
 async def import_package(request: Request, db: DB, ctx: CTX, file: Annotated[UploadFile, File()],
                          expected_sha256: Annotated[str, Form()],
                          namespace: Annotated[str | None, Form()] = None,
-                         enable: Annotated[bool, Form()] = True):
-    packages.require_management(db, ctx)
+                         enable: Annotated[bool, Form()] = True,
+                         target_agent_id: Annotated[UUID | None, Form()] = None,
+                         target_skill_id: Annotated[UUID | None, Form()] = None,
+                         expected_version: Annotated[int | None, Form(ge=1)] = None,
+                         skill_draft: Annotated[bool, Form()] = False):
+    packages.require_management(db, ctx, skill_only=not target_agent_id)
     content = await archive_bytes(file)
     result = await run_in_threadpool(packages.import_archive, db, ctx, content, file.filename or 'package.zip',
-                                     namespace, expected_sha256, enable)
+                                     namespace, expected_sha256, enable, target_agent_id, expected_version, target_skill_id, skill_draft)
     audit(db, ctx, request, 'capability.package.imported', 'capability_package', UUID(result['package']['id']),
-          {'namespace': result['package']['namespace'], 'sha256': result['package']['sha256'], 'reused': result['reused']})
+          {'namespace': result['package']['namespace'], 'sha256': result['package']['sha256'], 'reused': result['reused'],
+           'target_agent_id': result['target_agent_id'], 'target_skill_id': result.get('target_skill_id')})
     return result
 
 

@@ -120,7 +120,8 @@ class DecisionSchema:
             delivery = document_delivery(snapshot)
             agents = [item for item in snapshot.get('agents', [])
                       if not (reviewing and delivery and item['key'] == 'reviewer')]
-            if agents and not materialize:
+            from app.services.team_runs import enabled as parallel_team_enabled
+            if agents and not materialize and not parallel_team_enabled(snapshot.get('request', {}).get('_expert')):
                 self.allowed_agent_keys = {item['key'] for item in agents}
                 from app.modules.agents.loop_tools import Delegate
                 definitions['DelegateArguments'] = _schema(Delegate.model_json_schema())

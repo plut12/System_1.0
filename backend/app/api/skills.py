@@ -1,12 +1,17 @@
 """按当前成员权限提供 Skill 目录和能力状态，并在独立调用入口报告支持情况。"""
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request
-from app.api.deps import CTX, require
+from fastapi import APIRouter, Query, Request
+from app.api.deps import CTX, DB, require
+from app.core.errors import fail
+from app.models.capability_packages import CapabilityPackage
 
 from app.modules.base import ExecutionScope
 from app.modules.skills.contracts import SkillDefinition, SkillInvocation, SkillResult
 from app.modules.skills.service import service
+from app.modules.skills.discovery import AutoPreference, preference
+from app.services import chat_skills
 
 router = APIRouter(prefix="/skills", tags=["Skill"])
 
@@ -25,7 +30,42 @@ def capabilities(ctx: CTX):
             'standalone_execution_available': False, 'conversation_execution_available': True}
 
 
-# 在技能使用权限下读取本组织可见定义，不返回管理专用内容。
+@router.get('/catalog')
+def catalog(db: DB, ctx: CTX, q: str = Query('', max_length=100),
+            mode: Literal['ask', 'plan'] | None = None,
+            cursor: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100)):
+    require(ctx, 'skills:use')
+    term = q.strip().casefold()
+    items = [item for item in chat_skills.choices(db, ctx) if (not mode or mode in item['usage_modes'])
+             and (not term or any(term in item[key].casefold() for key in ('key', 'name', 'description')))]
+    end = cursor + limit
+    return {'items': items[cursor:end], 'next_cursor': end if end < len(items) else None}
+
+
+@router.get('/{skill_id}')
+def detail(skill_id: UUID, db: DB, ctx: CTX):
+    require(ctx, 'skills:use')
+    entry = next(chat_skills.catalog_entries(db, ctx, skill_id), None)
+    if not entry:
+        fail(404, 'SKILL_NOT_FOUND', '技能不存在或不可用')
+    row, release = entry
+    data = chat_skills.summary(row, release)
+    if release:
+        data['examples'] = release.snapshot.get('examples', [])
+    else:
+        package = db.get(CapabilityPackage, row.package_id) if row.package_id else None
+        data['examples'] = chat_skills.examples(package, row.source_name) if package else []
+    data['auto_enabled'] = preference(db, ctx, skill_id)
+    return data
+
+
+@router.put('/{skill_id}/preference')
+def update_preference(skill_id: UUID, body: AutoPreference, db: DB, ctx: CTX):
+    require(ctx, 'skills:use')
+    return {'auto_enabled': preference(db, ctx, skill_id, body.auto_enabled)}
+
+
+# 为旧目录消费者保留原响应契约。
 @router.get("", response_model=list[SkillDefinition])
 async def list_skills(request: Request, ctx: CTX):
     return await service.list_available(scope(ctx, request))

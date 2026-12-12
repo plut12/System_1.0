@@ -15,6 +15,8 @@ from pathlib import PurePosixPath
 from typing import Any
 
 import yaml
+from PIL import Image
+from starlette.exceptions import HTTPException
 
 from app.core.errors import fail
 
@@ -23,6 +25,7 @@ MAX_EXPANDED_BYTES = 40 * 1024 * 1024
 MAX_MEMBERS = 512
 MAX_TEXT_BYTES = 256 * 1024
 MAX_TOTAL_TEXT_BYTES = 2 * 1024 * 1024
+MAX_AVATAR_BYTES = 1024 * 1024
 NAMESPACE_PATTERN = re.compile(r'^[a-z][a-z0-9-]{1,23}$')
 MANIFEST_PATHS = ('.codebuddy-plugin/plugin.json', '.workbuddy-plugin/plugin.json')
 TEXT_SUFFIXES = {'.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.py', '.js', '.mjs', '.cjs',
@@ -98,10 +101,11 @@ def _is_text(path: str) -> bool:
 
 
 # 限量读取 ZIP 或压缩 TAR 的成员，检查目录冲突、实际解压大小及文本编码，只返回内存资源和清单。
-def _read_archive(data: bytes) -> tuple[dict[str, str], list[str], int]:
+def _read_archive(data: bytes, *, asset_path: str | None = None) -> tuple[dict[str, str], list[str], int, dict[str, bytes]]:
     if not data or len(data) > MAX_ARCHIVE_BYTES:
         fail(413, 'PACKAGE_TOO_LARGE', '实现包为空或超过16 MiB上传限制')
     texts: dict[str, str] = {}
+    assets: dict[str, bytes] = {}
     files: list[str] = []
     seen: dict[str, tuple[str, bool]] = {}
     expanded = text_bytes = members = 0
@@ -153,6 +157,8 @@ def _read_archive(data: bytes) -> tuple[dict[str, str], list[str], int]:
         raw = reader(size + 1)
         if len(raw) != size:
             invalid('包内文件大小与归档记录不一致')
+        if asset_path and size <= MAX_AVATAR_BYTES and (path == asset_path or path.endswith('/' + asset_path)):
+            assets[path] = raw
         if not _is_text(path):
             return
         if len(raw) > MAX_TEXT_BYTES:
@@ -212,7 +218,44 @@ def _read_archive(data: bytes) -> tuple[dict[str, str], list[str], int]:
             invalid('仅支持ZIP或tar.gz实现包', 'PACKAGE_FORMAT_UNSUPPORTED')
     except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError, RuntimeError, ValueError):
         invalid('归档损坏或无法安全读取')
-    return texts, files, expanded
+    return texts, files, expanded, assets
+
+
+def _manifest_directory(path: str) -> str:
+    return path.rsplit('/', 2)[0] + '/' if path.count('/') > 1 else ''
+
+
+def avatar_path(manifest: dict) -> str | None:
+    candidate = manifest.get('avatar')
+    if not isinstance(candidate, str):
+        return None
+    try:
+        path = normalize_path(candidate)
+    except HTTPException:
+        return None
+    return path if PurePosixPath(path).suffix.lower() in {'.png', '.jpg', '.jpeg', '.webp'} else None
+
+
+def avatar_png(data: bytes, path: str) -> bytes | None:
+    """从已声明的包内相对路径读取位图，限制尺寸并重编码为目录缩略图。"""
+    try:
+        _, paths, _, assets = _read_archive(data, asset_path=path)
+        manifest = next((name for name in paths if any(
+            name == tail or name.endswith('/' + tail) for tail in MANIFEST_PATHS)), None)
+        raw = assets.get(_manifest_directory(manifest) + path) if manifest else None
+        if not raw:
+            return None
+        with Image.open(io.BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as image:
+            if max(image.size) > 2048:
+                return None
+            thumb = image.convert('RGBA')
+            thumb.thumbnail((160, 160), Image.Resampling.LANCZOS)
+            thumb.info.clear()
+            output = io.BytesIO()
+            thumb.save(output, format='PNG')
+            return output.getvalue()
+    except (HTTPException, OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
 
 
 class _UniqueLoader(yaml.SafeLoader):
@@ -372,14 +415,14 @@ def _labels(value: Any, limit: int = 12) -> list[str]:
 
 def parse_package(data: bytes, filename: str, namespace: str | None = None) -> dict:
     """在内存中规范化单个归档供预览和导入复用，不写磁盘或数据库。"""
-    texts, paths, expanded = _read_archive(data)
+    texts, paths, expanded, _ = _read_archive(data)
     manifests = [path for path in paths if any(path == tail or path.endswith('/' + tail) for tail in MANIFEST_PATHS)]
     if len(manifests) > 1:
         invalid('每个实现包只能包含一个插件清单', 'PACKAGE_MANIFEST_AMBIGUOUS')
     standalone = not manifests
     if manifests:
         manifest_path = manifests[0]
-        prefix = manifest_path.rsplit('/', 2)[0] + '/' if manifest_path.count('/') > 1 else ''
+        prefix = _manifest_directory(manifest_path)
         if any(not path.startswith(prefix) for path in paths):
             invalid('包装目录外存在其他文件，无法确认包根目录')
         texts = {path.removeprefix(prefix): text for path, text in texts.items()}
@@ -450,6 +493,8 @@ def parse_package(data: bytes, filename: str, namespace: str | None = None) -> d
                        'name': _name(front.get('display_name_zh') or front.get('display_name') or front.get('displayName'), original),
                        'description': localized(front.get('description_zh') or front.get('description'), original)[:2000],
                        'instructions': body, 'base_path': str(PurePosixPath(path).parent).replace('.', '', 1) if path == 'SKILL.md' else str(PurePosixPath(path).parent),
+                       'examples': _labels(front.get('examples_zh') or front.get('examples'), 8),
+                       'source_runtime': {key: front[key] for key in ('allowed-tools', 'tools', 'context', 'model', 'hooks', 'user-invocable') if key in front},
                        'source_path': path, 'resource_count': sum(p.startswith(str(PurePosixPath(path).parent) + '/') for p in texts)})
     if len(skills) > 20:
         invalid('单个包最多支持20个Skill', 'PACKAGE_TOO_MANY_SKILLS')

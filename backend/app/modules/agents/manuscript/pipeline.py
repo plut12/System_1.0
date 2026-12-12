@@ -40,7 +40,8 @@ async def generate(stage, connection, window, brief, outline=None, draft=None, o
     skill = activate(definition, stage)
     if on_trace:
         await on_trace({'phase': 'skill_loaded', 'message': '加载阶段 Skill：' + skill['display_name'],
-            'skill': {key: skill[key] for key in ('name', 'display_name', 'version', 'definition_version', 'sha256')}})
+            'skill': {key: skill[key] for key in ('name', 'display_name', 'version', 'definition_version', 'sha256', 'release_id', 'release_no')
+                      if key in skill}})
     ceiling = 2048 if stage == 'planning' else min(16000, brief.get('target_length', 1800) * 2 + 1600)
     connection = replace(connection, max_tokens=min(connection.max_tokens, ceiling))
     schema = Outline if stage == 'planning' else Manuscript if stage == 'drafting' else Review

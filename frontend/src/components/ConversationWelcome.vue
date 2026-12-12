@@ -4,8 +4,9 @@ import { useTemplateRef } from 'vue'
 import { gsap } from 'gsap'
 import { Bot, MessageCircle, Waves } from 'lucide-vue-next'
 import { useEntranceMotion } from '../composables/useEntranceMotion'
-const props = defineProps<{ canChat: boolean; canUseAgents: boolean; animateEntrance?: boolean }>()
-defineEmits<{ focus: [] }>()
+import type { EntryScene } from '../lib/conversationDrafts'
+const props = defineProps<{ canChat: boolean; canUseAgents: boolean; scene: EntryScene; sceneDisabled?: boolean; animateEntrance?: boolean }>()
+defineEmits<{ 'scene-change': [scene: EntryScene] }>()
 
 const welcome = useTemplateRef<HTMLElement>('welcome')
 useEntranceMotion(welcome, () => {
@@ -35,10 +36,10 @@ useEntranceMotion(welcome, () => {
       <Waves class="welcome-waves" :size="43" :stroke-width="1.5" />
     </span>
     <h1>今天，有什么工作要处理？</h1>
-    <p>{{ canChat ? '从一个问题开始，让想法成为下一步行动。' : '从左侧导航，打开你需要的工作功能。' }}</p>
-    <nav v-if="canChat && canUseAgents" class="chat-welcome-modes" aria-label="问答与专家入口">
-      <button type="button" aria-label="开始问答" @click="$emit('focus')"><MessageCircle :size="15" />问答</button>
-      <RouterLink to="/agents"><Bot :size="15" />专家</RouterLink>
-    </nav>
+    <p>{{ scene === 'expert' ? '选择专家，描述你要处理的任务。' : canChat ? '从一个问题开始，让想法成为下一步行动。' : '从左侧导航，打开你需要的工作功能。' }}</p>
+    <div v-if="canChat && canUseAgents" class="chat-welcome-modes" role="group" aria-label="选择任务场景">
+      <button type="button" :aria-pressed="scene === 'chat'" :disabled="sceneDisabled" @click="$emit('scene-change', 'chat')"><MessageCircle :size="15" />问答</button>
+      <button type="button" :aria-pressed="scene === 'expert'" :disabled="sceneDisabled" @click="$emit('scene-change', 'expert')"><Bot :size="15" />专家</button>
+    </div>
   </section>
 </template>
