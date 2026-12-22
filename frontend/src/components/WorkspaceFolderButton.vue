@@ -59,7 +59,7 @@ defineExpose({ open })
     <p v-else>“{{ space.name }}”尚未关联本机目录。可以选择已有文件夹，也可以创建本地文件夹。</p>
     <p v-if="!needsOriginal && desktop.basePath">默认位置 <code>{{ desktop.basePath }}</code></p>
     <template #footer>
-      <div class="ws-actions">
+      <div class="ws-modal-actions">
         <NButton :disabled="desktop.opening" @click="reset">取消</NButton>
         <NButton v-if="!needsOriginal" :disabled="desktop.opening" @click="open('create')">创建本地文件夹</NButton>
         <NButton type="primary" :loading="desktop.opening" @click="open('choose')">

@@ -65,8 +65,8 @@ def check_status(status: int):
     if 200 <= status < 300:
         return
     code, message = {
-        401: ("MODEL_AUTH_FAILED", "模型服务认证失败，请检查 API Key"),
-        403: ("MODEL_AUTH_FAILED", "模型服务拒绝访问，请检查密钥与模型权限"),
+        401: ("MODEL_AUTH_FAILED", "模型服务认证失败（HTTP 401），请在模型库核对 API Key 并测试连接"),
+        403: ("MODEL_ACCESS_DENIED", "模型服务拒绝访问（HTTP 403），请核对模型使用权限和服务商访问限制"),
         404: ("MODEL_NOT_FOUND", "接口或模型不存在，请检查提供方式、服务地址和模型名称"),
         429: ("MODEL_RATE_LIMITED", "模型服务限流，请稍后重试"),
     }.get(status, ("MODEL_UPSTREAM_ERROR", f"模型服务返回 HTTP {status}，请检查服务状态与模型参数"))

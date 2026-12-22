@@ -16,9 +16,9 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.cors import CORSMiddleware
 
 from app.api import admin, agents, auth, chat, files, models, observability, memory, rag, skills, catalog_admin, tools, capability_library, skill_market
-from app.api import tasks, academic, capability_packages
+from app.api import tasks, academic, capability_packages, zip_folders
 from app.api import connectors, knowledge_access, evaluations, workspaces
-from app.api import native_workspace_files
+from app.api import native_workspace_files, integrations, catalog_layouts
 from app.core.config import get_settings
 from app.core.db import engine
 from app.models.entities import RequestLog
@@ -45,14 +45,22 @@ logger = logging.getLogger("haigong")
 @asynccontextmanager
 async def lifespan(app):
     request_log_writer.start()
+    pump = None
+    if settings.zip_folders_org and settings.zip_folders_socket:
+        from app.services.zip_folders import pump as run_queue
+        pump = asyncio.create_task(run_queue())
     try:
         yield
     finally:
+        if pump:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
         await asyncio.to_thread(request_log_writer.stop)
 
 
-app = FastAPI(lifespan=lifespan, title=settings.app_name, version="1.0.1", docs_url="/docs" if settings.environment != "production" else None,
-              redoc_url=None, openapi_url="/openapi.json" if settings.environment != "production" else None)
+_private_deployment = settings.environment.strip().lower() in {'production','prod','desktop'}
+app = FastAPI(lifespan=lifespan, title=settings.app_name, version="0.1.0", docs_url=None if _private_deployment else "/docs",
+              redoc_url=None, openapi_url=None if _private_deployment else "/openapi.json")
 app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_credentials=True,
                    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 
@@ -133,6 +141,6 @@ def ready():
         return JSONResponse({"status": "unavailable"}, status_code=503)
 
 
-for router in [auth.router, chat.router, tasks.router, files.router, workspaces.router, connectors.router, admin.router, catalog_admin.router, observability.router, models.router, memory.router,
-               rag.router, knowledge_access.router, skills.router, skill_market.router, agents.router, tools.router, capability_library.router, academic.router, capability_packages.router, evaluations.router, native_workspace_files.router]:
+for router in [auth.router, chat.router, tasks.router, files.router, workspaces.router, connectors.router, integrations.router, admin.router, catalog_admin.router, catalog_layouts.router, observability.router, models.router, memory.router,
+               rag.router, knowledge_access.router, skills.router, skill_market.router, agents.router, tools.router, capability_library.router, academic.router, capability_packages.router, zip_folders.router, evaluations.router, native_workspace_files.router]:
     app.include_router(router, prefix="/api/v1")

@@ -8,8 +8,12 @@ import WorkspaceFolderButton from '../components/WorkspaceFolderButton.vue'
 import ConversationComposer from '../components/ConversationComposer.vue'
 import SkillArguments from '../components/SkillArguments.vue'
 import CsvTaskSource from '../components/CsvTaskSource.vue'
+import CsvAttachmentShortcut from '../components/CsvAttachmentShortcut.vue'
+import { documentFormats, exportableReply } from '../lib/toolShortcuts'
+import CodeDeliveryChecks from '../components/CodeDeliveryChecks.vue'
+import { codeDeliveryChecks } from '../lib/codeTasks'
 import TurnCapabilityPicker from '../components/TurnCapabilityPicker.vue'
-import { initialCapabilityText, skillChoice, type TurnSelection, type CapabilityChoice } from '../api/turnCapabilities'
+import { codeInputError, initialCapabilityText, sameSkill, skillChoice, skillUnavailableReason, type TurnSelection, type CapabilityChoice } from '../api/turnCapabilities'
 import ConversationWelcome from '../components/ConversationWelcome.vue'
 import HomeExpertChoices from '../components/HomeExpertChoices.vue'
 import ConversationMessage from '../components/ConversationMessage.vue'
@@ -21,7 +25,7 @@ import AgentConversationView from './agents/AgentConversationView.vue'
 import DocumentPreviewPanel from '../components/DocumentPreviewPanel.vue'
 import { useDocumentPreview } from '../composables/useDocumentPreview'
 import { useConversationActions } from '../composables/useConversationActions'
-import { startTask, cancelTask, type TaskRun } from '../api/tasks'
+import { startTask, cancelTask, getTask, type TaskRun } from '../api/tasks'
 import { useMemoryDraft } from '../stores/memory'
 import { api, ApiError, currentAuthGeneration, type Page } from '../api/client'
 import { loadPermission, permissionFields, waitForPermissionRead } from '../api/executionPermissions'
@@ -33,6 +37,9 @@ import { useConversationActivity } from '../stores/conversationActivity'
 import { mergeChatStatus } from '../lib/execution'
 import { draftKey, draftGeneration, readConversationDraft, writeConversationDraft, pendingRequest, clearPendingRequest, setFirstSubmissionFailed, type ConversationDraft, type DraftExpert, type EntryScene, type InitialExpertSubmission, type SkillArgumentDraft } from '../lib/conversationDrafts'
 import { textLength } from '../lib/textLength'
+import { rememberReplyWrite, type FeishuInput, type FeishuWrite } from '../lib/conversationDrafts'
+import { bindFeishuInput, feishuDraftId, storeFeishuDraft } from '../lib/feishuInput'
+import FeishuMark from '../components/FeishuMark.vue'
 
 import type { Workspace, WorkspaceChoice, WorkspaceHost } from '../api/workspaces'
 
@@ -42,36 +49,56 @@ const actions = useConversationActions()
 const activity = useConversationActivity()
 const draft = ref(''), messages = ref<ChatMessage[]>([]), sending = ref(false), loading = ref(false), error = ref('')
 const temporaryExpertTurn = ref(false)
+const externalSource = ref<import('../lib/conversationDrafts').SourceRef>()
+const feishuWrite = ref<FeishuWrite>()
+const feishuInput = ref<FeishuInput>()
+const connectorDraft = computed(() => route.path === '/' ? feishuDraftId(route.query) : '')
 const turnChoice = ref<CapabilityChoice>(), pickerOpen = ref(false), pickerFilter = ref<'expert' | 'skill'>()
+const codeChoice = computed(() => turnChoice.value?.selection.kind === 'tool' && turnChoice.value.selection.key === 'sandbox_code'
+  ? turnChoice.value : undefined)
+const csvDeliveryWorkspace = ref<string | null>(null)
 const draftExpert = ref<DraftExpert>()
 const entryScene = ref<EntryScene>('chat')
-function openCapabilities(filter?: 'expert' | 'skill') {
+const pickerCommand = ref<{ draft: string; remaining: string }>()
+function openCapabilities(filter?: 'expert' | 'skill', command?: { draft: string; remaining: string }) {
+  pickerCommand.value = command
   pickerFilter.value = filter
   pickerOpen.value = true
+}
+function closeCapabilities() {
+  pickerOpen.value = false
+  pickerCommand.value = undefined
+  void focusComposer()
 }
 function showConversationHistory(refresh: boolean | MouseEvent = true) {
   if (!detail.value?.agent_key || temporaryExpertTurn.value) return
   const saved = readConversationDraft(activeDraftKey)
   draft.value = saved.text
   attachments.value = [...saved.attachments]
+  externalSource.value = saved.source
+  feishuWrite.value = saved.feishuWrite
   temporaryExpertTurn.value = true
   if (refresh) void load(true, true)
 }
 function chooseCapability(choice: CapabilityChoice) {
+  if (choice.reason) { toast.warning(choice.reason); return }
+  if (codeChoice.value && !choice.codeMode) { toast.warning('请先移除沙箱编程，再更换本条能力'); return }
+  if (choice.codeMode && codeBlockedReason.value) { toast.warning(codeBlockedReason.value); return }
   showConversationHistory()
   entryScene.value = 'chat'
   draftExpert.value = undefined
   if (choice.selection.release_id !== argumentDraft.value?.releaseId) argumentDraft.value = undefined
+  // 显式选择要求本条执行，即使这一版碰巧也是会话默认方法。
   turnChoice.value = { ...choice, selection: { ...choice.selection } }
-  pickerOpen.value = false
+  if (pickerOpen.value && pickerCommand.value?.draft === draft.value) draft.value = pickerCommand.value.remaining
+  if (pickerOpen.value) closeCapabilities()
   if (!draft.value.trim()) draft.value = initialCapabilityText(choice)
   if (choice.selection.key.startsWith('export-')) {
     if (exportSources.value.length === 1) selectExportSource(exportSources.value[0].value)
   }
 }
 const exportSources = computed(() => messages.value.flatMap(m => {
-  if (m.role !== 'assistant' || m.status !== 'complete' || !m.content.trim()
-      || m.run?.knowledge_unavailable || m.run?.file_unavailable || m.run?.rag?.evidence_count) return []
+  if (!exportableReply(m)) return []
   const files = taskSnapshots.get(m.id)?.state.artifacts?.filter(f => /\.md$/i.test(f.name)) || []
   return [...files.map(f => ({ value: 'file/' + f.id, label: '稿件 · ' + f.name })),
     { value: 'reply/' + m.id, label: '回复 · ' + m.content.slice(0, 65) }]
@@ -139,6 +166,8 @@ provide<WorkspaceHost>('project-workspace', {
 const modelSaving = ref(false), optionsLoading = ref(false), optionsError = ref('')
 const skills = ref<ChatSkill[]>([]), selectedSkill = ref<ChatSkill | null>(null), skillSaving = ref(false)
 const argumentDraft = ref<SkillArgumentDraft>()
+const turnSkill = computed(() => turnChoice.value?.selection.kind === 'skill' && !turnChoice.value.selection.parent_id
+  ? turnChoice.value : undefined)
 const workflow = computed(() => {
   const choice = turnChoice.value
   const releaseId = choice ? choice.selection.release_id : selectedSkill.value?.release_id
@@ -150,6 +179,16 @@ const workflow = computed(() => {
 })
 const skillArguments = computed(() => argumentDraft.value && argumentDraft.value.releaseId === workflow.value?.releaseId
   ? argumentDraft.value.values : {})
+const searchArgument = computed(() => workflow.value?.runtime.message_argument)
+const customQuery = computed(() => !!searchArgument.value && !!skillArguments.value[searchArgument.value])
+const searchPermission = computed(() => searchArgument.value
+  ? workflow.value?.runtime.input_schema.properties?.external_search : undefined)
+const searchHint = computed(() => {
+  if (!searchPermission.value) return undefined
+  if (attachments.value.length && workflow.value?.runtime.max_attachments === 0) return '此技能不接收附件，请先移除附件。'
+  if (skillArguments.value.external_search !== true) return '勾选「联网检索」后才会申请查询公开资料。'
+  return customQuery.value ? '本条将用自定义检索词申请联网查询。' : '本条消息将作为公开检索词，请勿输入敏感信息。'
+})
 function setSkillArgument(key: string, value: SkillValue | undefined) {
   if (!workflow.value) return
   const values = { ...skillArguments.value }
@@ -158,17 +197,27 @@ function setSkillArgument(key: string, value: SkillValue | undefined) {
   argumentDraft.value = { releaseId: workflow.value.releaseId, values }
 }
 const chatMode = ref<ChatMode>('ask'), modeSaving = ref(false)
+const canPinSkill = computed(() => !!turnSkill.value?.selection.definition_id && !detail.value?.agent_key
+  && (!workflow.value || chatMode.value === 'plan')
+  && (!selectedSkill.value || !sameSkill(turnSkill.value.selection, selectedSkill.value)))
 const knowledgeBases = ref<KnowledgeBase[]>([]), knowledgeIds = ref<string[]>([]), knowledgeSaving = ref(false)
+const codeBlockedReason = computed(() => {
+  if (!['execution:sandbox_code', 'files:read', 'files:write', 'agents:use'].every(key => auth.can(key))) return '当前角色没有沙箱编程权限'
+  if (route.params.id && detail.value?.id !== route.params.id) return '请等待会话加载完成'
+  if (workspaceChoice.value?.id || detail.value?.agent_key || expertSceneActive.value) return '仅支持普通个人会话'
+  if (knowledgeIds.value.length || selectedSkill.value || detail.value?.skill_id) return '请先移除知识库或会话默认技能'
+  return ''
+})
 let knowledgeRevision = 0
 /** 每次编辑时同步保存，以免路由切换先于草稿持久化。 */
 // 递增草稿修订，具备聊天权限时保存当前范围的文本与附件。
-watch([draft, attachments, turnChoice, readAttachments, draftWorkspace, draftExpert, entryScene, argumentDraft], () => {
+watch([draft, attachments, externalSource, feishuWrite, feishuInput, turnChoice, readAttachments, draftWorkspace, draftExpert, entryScene, argumentDraft], () => {
   draftRevision++
-  if (auth.can('chat:use')) writeConversationDraft(activeDraftKey, { text: draft.value, attachments: attachments.value, capability: turnChoice.value, defaultSkill: route.params.id ? undefined : selectedSkill.value || undefined, skillArguments: argumentDraft.value, readAttachments: readAttachments.value, workspace: route.params.id ? undefined : draftWorkspace.value, expert: draftExpert.value, entryScene: entryScene.value }, activeDraftGeneration)
+  if (auth.can('chat:use')) writeConversationDraft(activeDraftKey, { source: externalSource.value, feishuWrite: feishuWrite.value, feishuInput: feishuInput.value, text: draft.value, attachments: attachments.value, capability: turnChoice.value, defaultSkill: route.params.id ? undefined : selectedSkill.value || undefined, skillArguments: argumentDraft.value, readAttachments: readAttachments.value, workspace: route.params.id ? undefined : draftWorkspace.value, expert: draftExpert.value, entryScene: entryScene.value }, activeDraftGeneration)
 }, { deep: true, flush: 'sync' })
 // 使用创建回执接管草稿和会话归属，详情暂时不可读时仍可恢复选中的空间。
 function handoffDraft(created: Conversation, initialExpertSubmission?: InitialExpertSubmission) {
-  pendingConversationDraft.value = { conversationId: created.id, created, text: draft.value, attachments: [...attachments.value], capability: turnChoice.value, skillArguments: argumentDraft.value, readAttachments: readAttachments.value, initialExpertSubmission }
+  pendingConversationDraft.value = { conversationId: created.id, created, source: externalSource.value, feishuWrite: feishuWrite.value, text: draft.value, attachments: [...attachments.value], capability: turnChoice.value, skillArguments: argumentDraft.value, readAttachments: readAttachments.value, initialExpertSubmission }
   const targetKey = draftKey(auth.user?.org.id || '', auth.user?.membership_id || '', created.id)
   writeConversationDraft(targetKey, pendingConversationDraft.value, activeDraftGeneration)
   writeConversationDraft(activeDraftKey, { text: '', attachments: [] }, activeDraftGeneration)
@@ -229,12 +278,15 @@ const expertSceneActive = computed(() => canStageExpert.value && entryScene.valu
 const entrySceneDisabled = computed(() => busy.value || uploading.value || modelSaving.value)
 function changeEntryScene(scene: EntryScene) {
   if (!canStageExpert.value || entrySceneDisabled.value) return
+  if (feishuInput.value && scene === 'expert') { toast.warning('请先移除飞书，再切换专家'); return }
+  if (codeChoice.value && scene === 'expert') { toast.warning('请先移除沙箱编程，再切换专家'); return }
   entryScene.value = scene
 }
 function stageExpert(key: string, releaseId: string | undefined, name: string) {
   if (!expertSceneActive.value || entrySceneDisabled.value) return
   draftExpert.value = { key, name, releaseId }
   turnChoice.value = undefined
+  argumentDraft.value = undefined
   temporaryExpertTurn.value = false
 }
 function useExpertExample(text: string) {
@@ -297,14 +349,61 @@ async function loadOptions() {
   finally { if (epoch === optionsEpoch) optionsLoading.value = false }
 }
 // 仅在当前草稿和附件为空时复用旧规划消息的内容，避免覆盖未提交输入。
-function reusePlanFiles(message: ChatMessage) {
+async function reusePlanFiles(message: ChatMessage) {
   if (busy.value || draft.value || attachments.value.length) { toast.warning('请先保存或清空当前草稿'); return }
+  // 从旧任务重新拟定时保留代码模式。原授权不随草稿迁移，也不把附件静默切换到普通问答。
+  const taskId = message.run?.task_run_id
+  if (taskId) {
+    const epoch = generationEpoch, revision = draftRevision
+    let prior: TaskRun
+    try { prior = taskSnapshots.get(taskId) || await getTask(taskId) }
+    catch { if (epoch === generationEpoch) toast.warning('无法核对原任务的执行方式，请刷新后再试'); return }
+    if (epoch !== generationEpoch || revision !== draftRevision || busy.value || prior.conversation_id !== route.params.id) return
+    if (prior.code) {
+      if (prior.code.unknown || prior.sandbox_reconcile) { toast.warning('请先核查原沙箱任务的执行结果'); return }
+      if (codeBlockedReason.value) { toast.warning(codeBlockedReason.value); return }
+      if (turnChoice.value && !codeChoice.value) { toast.warning('请先移除本条已选能力'); return }
+      if (message.attachments.some(file => file.status !== 'ready')) { toast.warning('原任务附件未全部就绪，请重新选择'); return }
+      const delivery = codeDeliveryChecks(prior.code.checks ?? prior.state.pending?.arguments?.checks, true)
+      if (delivery.error) { toast.warning('无法核对原任务的交付要求，请重新选择'); return }
+      chooseCapability({ label: '沙箱编程', selection: { kind: 'tool', key: 'sandbox_code' }, codeMode: prior.code.mode, codeChecks: delivery.checks })
+    }
+  }
   draft.value = message.content
   // 仅保留服务端已标为就绪的文件。
   attachments.value = message.attachments.filter(file => file.status === 'ready')
-  if (attachments.value.length) readAttachments.value = true
+  if (attachments.value.length && !codeChoice.value) readAttachments.value = true
   void focusComposer()
 }
+// 先复核原任务是否仍可访问，避免其他标签页已继续执行或用户已经换号。
+async function redraftFeishu(previous: TaskRun) {
+  const user = auth.user, scope = generationEpoch, epoch = draftGeneration()
+  if (!user || busy.value || previous.conversation_id !== route.params.id) return
+  const current = () => user === auth.user && scope === generationEpoch && epoch === draftGeneration()
+  try {
+    const run = await getTask(previous.id)
+    if (!current() || busy.value) return
+    const input = run.feishu_redraft
+    if (!input || run.status !== 'failed' || run.id !== previous.id || run.conversation_id !== route.params.id
+        || run.revision !== previous.revision || run.actions.length || run.rounds
+        || input.binding_id !== previous.feishu_redraft?.binding_id || input.skill !== previous.feishu_redraft.skill) {
+      toast.warning('任务或飞书连接已变化，请刷新后核对执行记录。'); return
+    }
+    const message = messages.value.find(m => m.role === 'user' && m.run?.task_run_id === run.id)
+    if (!message?.content.trim()) { toast.warning('请先加载原任务的提问。'); return }
+    const workspace = workspaceChoice.value ?? undefined
+    if (input.workspace_id !== (workspace?.id ?? null) || detail.value?.project_workspace_archived) {
+      toast.warning('原任务的工作空间已变化，请核对后新建任务。'); return
+    }
+    const id = storeFeishuDraft(user.org.id, user.membership_id, {
+      text: message.content, feishuInput: { binding_id: input.binding_id, skill: input.skill,
+        model_id: input.model_changed ? input.model_id : null },
+    }, workspace, epoch)
+    if (id) await router.push({ path: '/', query: { draft: id } })
+  } catch (e) { if (current()) toast.warning((e as Error).message) }
+}
+provide('redraft-feishu', redraftFeishu)
+
 // 将服务端任务快照合并到对应会话消息，处理完成与重试后的历史刷新。
 function applyTaskSnapshot(message: ChatMessage, value: TaskRun) {
   if (message.role !== 'assistant' || message.id !== value.id || message.run?.task_run_id !== value.id) return
@@ -395,7 +494,7 @@ async function load(reset = true, quiet = false) {
     }
   }
 }
-watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而非整个表单或路由对象。 */ () => route.params.id, /** 会话编号变化时解除旧订阅、清理草稿与选择，再加载目标会话，拒绝旧异步结果回写。 */ () => {
+watch([() => route.params.id, connectorDraft], () => {
   cancelLocal()
   draftFullAccess.value = false
   submittedPlan.value = null; taskSnapshots.clear(); refreshPending = false; messagePage.value = 1
@@ -404,17 +503,21 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
   showLatest.value = false
   activeDraftKey = ''
   activeDraftGeneration = draftGeneration()
-  const key = draftKey(auth.user?.org.id || '', auth.user?.membership_id || '', String(route.params.id || ''))
+  const key = draftKey(auth.user?.org.id || '', auth.user?.membership_id || '', String(route.params.id || connectorDraft.value))
   const created = pendingConversationDraft.value?.created
   const restored = pendingConversationDraft.value || readConversationDraft(key)
   draftWorkspace.value = route.params.id ? undefined : restored.workspace
   draftExpert.value = restored.expert
   entryScene.value = restored.entryScene ?? (restored.expert ? 'expert' : 'chat')
   draft.value = restored.text
+  externalSource.value = restored.source
+  feishuWrite.value = restored.feishuWrite
+  feishuInput.value = connectorDraft.value ? restored.feishuInput : undefined
   turnChoice.value = restored.capability
   argumentDraft.value = restored.skillArguments
   temporaryExpertTurn.value = !!restored.capability
   pickerOpen.value = false
+  pickerCommand.value = undefined
   attachments.value = [...restored.attachments]
   readAttachments.value = restored.readAttachments
   activeDraftKey = key
@@ -426,9 +529,13 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
     skill.id === created?.skill_id && skill.release_id === (created?.skill_release_id ?? undefined))) || null
   skillSaving.value = false
   knowledgeIds.value = created?.knowledge_base_ids || []; knowledgeSaving.value = false
-  chatMode.value = created?.chat_mode ?? (!route.params.id && route.query.mode === 'plan' ? 'plan' : 'ask'); modeSaving.value = false
-  modelTouched = false; modelId.value = route.params.id ? created?.model_config_id ?? null : models.value.find(/** 选择服务端标记的默认模型，仅在外层允许默认选择时采用。 */ model => model.is_default)?.id || null
+  chatMode.value = created?.chat_mode ?? (!route.params.id && (route.query.mode === 'plan' || restored.source || feishuInput.value || selectedSkill.value?.runtime?.mode === 'tool_guided') ? 'plan' : 'ask'); modeSaving.value = false
+  const chosen = feishuInput.value?.model_id
+  modelTouched = chosen !== undefined
+  modelId.value = route.params.id ? created?.model_config_id ?? null
+    : chosen !== undefined ? chosen : models.value.find(model => model.is_default)?.id || null
   void load().then(locateSourceMessage)
+  if (feishuInput.value) void focusComposer()
 }, { immediate: true })
 watch(() => route.hash, () => { if (!loading.value && detail.value?.id === route.params.id) void locateSourceMessage() })
 async function locateSourceMessage() {
@@ -455,7 +562,7 @@ function refreshFileAnswers() {
 function selectNewWorkspace(event: Event) {
   // A sidebar action must not reassign an existing conversation or its pending draft.
   if (route.params.id || busy.value || uploading.value || draft.value.trim() || attachments.value.length
-      || turnChoice.value || draftExpert.value || argumentDraft.value) return
+      || turnChoice.value || draftExpert.value || argumentDraft.value || externalSource.value) return
   const { id, name } = (event as CustomEvent<Workspace>).detail
   draftWorkspace.value = { id, name }
 }
@@ -538,6 +645,7 @@ async function stopGeneration() {
 async function changeModel(value: string | null) {
   const previous = modelId.value, previousSnapshot = selectedSnapshot.value, id = route.params.id, epoch = loadId
   modelId.value = value; modelTouched = true
+  if (feishuInput.value) feishuInput.value.model_id = value
   selectedSnapshot.value = models.value.find(/** 按稳定标识匹配或排除当前目标，避免标题重名造成错选。 */ model => model.id === value) || null
   if (!id) return
   modelSaving.value = true
@@ -581,6 +689,7 @@ async function changeAgent(key: string | null, text = draft.value, selectedModel
   finally { if (operation === agentLaunchEpoch) agentLaunching.value = false }
 }
 function chooseComposerExpert(key: string, releaseId: string | undefined, name: string) {
+  if (codeChoice.value) { toast.warning('请先移除沙箱编程，再切换专家'); return }
   if (expertSceneActive.value) {
     stageExpert(key, releaseId, name)
     return
@@ -590,7 +699,12 @@ function chooseComposerExpert(key: string, releaseId: string | undefined, name: 
 /** 持久切换 Ask/Plan；忙碌时拒绝更换，只有保存成功才更新本地及历史状态。 */
 async function changeMode(value: ChatMode) {
   if (busy.value || loading.value || uploading.value || modelSaving.value || value === chatMode.value) return
+  if (value === 'ask' && feishuInput.value) { toast.warning('使用飞书需要规划模式，移除飞书后可切换'); return }
   if (value === 'plan' && knowledgeIds.value.length) { toast.warning('请先移除知识库，再切换规划模式'); return }
+  if (value === 'ask' && selectedSkill.value?.runtime?.mode === 'tool_guided') {
+    toast.warning('请先取消需要规划执行的会话默认技能')
+    return
+  }
   const id = route.params.id, epoch = loadId
   if (!id) { chatMode.value = value; return }
   modeSaving.value = true
@@ -607,6 +721,7 @@ async function changeMode(value: ChatMode) {
 }
 /** 统一保存完整数组；拒绝时交给弹层保留草稿，旧会话响应不能写入新会话。 */
 async function applyKnowledge(ids: string[]): Promise<void> {
+  if (ids.length && codeChoice.value) throw new Error('沙箱编程不读取知识库，请先移除本条能力')
   if (busy.value || uploading.value || modelSaving.value) throw new Error('当前会话忙碌，请稍后应用选择')
   if (!auth.can('chat:use') || !auth.can('rag:read')) throw new Error('当前没有知识库问答权限')
   if (ids.length > 20) throw new Error('最多选择 20 个知识库')
@@ -631,16 +746,29 @@ async function changeKnowledge(ids: string[]) {
   try { await applyKnowledge(ids) }
   catch (error) { if (epoch === generationEpoch && (error as Error).name !== 'AbortError') toast.error((error as Error).message) }
 }
-/** 校验聊天支持范围再保存技能及版本，新会话草稿阶段仅记录选择。 */
+/** 只移除本条选择，保留用户正文及原会话默认。 */
+function removeTurnChoice() {
+  turnChoice.value = undefined
+  argumentDraft.value = undefined
+  void focusComposer()
+}
 function chooseSkillThisTurn(value: string | null) {
+  if (!value) { void changeSkill(null); return }
   const skill = skills.value.find(item => item.id === value)
-  if (skill?.chat_available) chooseCapability(skillChoice(skill))
-  else if (!value) void changeSkill(null)
+  if (skill && auth.can('skills:use')) chooseCapability(skillChoice(skill, auth.can('agents:use')))
+}
+function pinTurnSkill() {
+  const picked = turnSkill.value?.selection
+  if (!canPinSkill.value || !picked?.definition_id) return
+  void changeSkill(picked.definition_id, picked)
 }
 async function changeSkill(value: string | null, picked?: TurnSelection) {
   if (busy.value) return
   const chosen = value ? skills.value.find(/** 按稳定标识匹配或排除当前目标，避免标题重名造成错选。 */ item => item.id === value) : null
-  if (value && (!chosen || !chosen.chat_available)) { toast.warning(chosen?.chat_unavailable_reason || '此 Skill 当前不可用于对话'); return }
+  if (value) {
+    const reason = chosen && auth.can('skills:use') ? skillUnavailableReason(chosen, auth.can('agents:use')) : '此技能当前不可用于对话'
+    if (reason) { toast.warning(reason); return }
+  }
   if (picked && (picked.release_id !== chosen?.release_id || picked.version !== chosen?.version)) {
     toast.warning('技能版本已变化，请重新选择后设置会话默认')
     void loadOptions()
@@ -649,8 +777,10 @@ async function changeSkill(value: string | null, picked?: TurnSelection) {
   const id = route.params.id, epoch = loadId
   if (!id) {
     selectedSkill.value = chosen || null
+    if (!value) argumentDraft.value = undefined
     writeConversationDraft(activeDraftKey, { ...readConversationDraft(activeDraftKey), defaultSkill: chosen || undefined }, activeDraftGeneration)
     if (picked && turnChoice.value?.selection === picked) turnChoice.value = undefined
+    void focusComposer()
     return
   }
   skillSaving.value = true
@@ -658,8 +788,10 @@ async function changeSkill(value: string | null, picked?: TurnSelection) {
     const data = await api<ConversationDetail>(`/conversations/${id}/skill`, { method: 'PATCH', body: JSON.stringify({ skill_id: value, skill_version: chosen?.version, skill_release_id: chosen?.release_id }) })
     if (epoch === loadId) {
       selectedSkill.value = data.selected_skill || null
+      if (!value) argumentDraft.value = undefined
       if (detail.value) { detail.value.skill_id = data.skill_id; detail.value.skill_release_id = data.skill_release_id; detail.value.selected_skill = data.selected_skill }
       if (picked && turnChoice.value?.selection === picked) turnChoice.value = undefined
+      void focusComposer()
     }
   } catch (e) {
     if (epoch === loadId) {
@@ -727,7 +859,53 @@ async function submitDraftExpert(expert: DraftExpert) {
   }
 }
 /** 根据用户选择，将附件随规划任务提交，或将原件关联到会话消息。 */
+const sourceBlocked = computed(() => {
+  if (route.query.integration === 'feishu') {
+    if (expertSceneActive.value) return '当前处于专家模式。请返回草稿切换到问答，再选择飞书。'
+    if (codeChoice.value) return '当前已选择沙箱编程。请返回草稿移除沙箱编程，再选择飞书。'
+  }
+  if (expertSceneActive.value) return '请先进入已发布的专家会话，再选择来源。'
+  if (selectedSkill.value || knowledgeIds.value.length || (turnChoice.value && turnChoice.value.selection.kind !== 'expert'))
+    return '请先移除技能、知识库或单条工具，再选择外部来源。'
+  if (attachments.value.length) return '一次只处理一份外部资料，请先移除附件。'
+  return ''
+})
 async function save(onlyStore = false) {
+  if (feishuInput.value) {
+    if (busy.value || uploading.value || modelSaving.value) return
+    if (!draft.value.trim() || onlyStore || !modelId.value || unavailableModel.value) {
+      toast.warning('请填写飞书任务并选择可用的模型'); return
+    }
+    if (sourceBlocked.value || turnChoice.value || externalSource.value || chatMode.value !== 'plan') {
+      toast.warning(sourceBlocked.value || '请单独使用飞书，或先移除飞书'); return
+    }
+    const revision = draftRevision, scope = generationEpoch, authEpoch = currentAuthGeneration(), model = modelId.value
+    const current = () => scope === generationEpoch && authEpoch === currentAuthGeneration()
+      && revision === draftRevision && modelId.value === model && !sourceBlocked.value && !turnChoice.value
+    sending.value = true
+    try {
+      const source = await bindFeishuInput(feishuInput.value, model, current)
+      if (!current() || !source) return
+      externalSource.value = source
+      feishuInput.value = undefined
+    } catch (e) {
+      if (current()) toast.warning((e as Error).message)
+      return
+    } finally {
+      if (scope === generationEpoch) sending.value = false
+    }
+  }
+  if (feishuWrite.value && (sourceBlocked.value || turnChoice.value || externalSource.value || detail.value?.agent_key
+      || chatMode.value !== 'ask' || onlyStore || !modelId.value)) {
+    toast.warning('请使用普通问答拟稿，或先移除飞书操作提示')
+    return
+  }
+  if (externalSource.value) {
+    if (sourceBlocked.value || onlyStore || !modelId.value) { toast.warning(sourceBlocked.value || '请先选择模型或移除本次来源'); return }
+    if (!externalSource.value.connector && !(Date.parse(externalSource.value.expires) > Date.now())) { toast.warning('资料选择已过期，请重新选择'); return }
+    if (chatMode.value !== 'plan' && !turnChoice.value) { toast.warning('外部来源需要切换至规划模式'); return }
+  }
+  if (codeChoice.value && onlyStore) { toast.warning('如需仅保存到会话，请先移除沙箱编程'); return }
   if (expertSceneActive.value) {
     if (!onlyStore && draftExpert.value) await submitDraftExpert(draftExpert.value)
     return
@@ -787,39 +965,71 @@ async function save(onlyStore = false) {
   finally { if (operation === generationEpoch) sending.value = false }
 }
 /** 规划创建持久后台循环，离页仍继续，人工回答通过运行卡片提交。 */
-async function sendPlanned(userMessageId?: string) {
+async function sendPlanned(userMessageId?: string, replyExport?: CapabilityChoice) {
   if (busy.value || modelSaving.value) return
   if (!auth.can('agents:use')) { toast.warning('规划执行需要智能体使用权限'); return }
+  // 回复下方直接发起的导出只使用这条回复，不消费正在编辑的输入、技能参数和附件。
+  if (replyExport) {
+    const source = replyExport.selection
+    if (!route.params.id || detail.value?.id !== route.params.id || source.kind !== 'tool'
+        || !documentFormats.includes(source.key) || !messages.value.some(m => m.id === source.source_message_id && exportableReply(m))) {
+      toast.warning('回复来源已变化，请重新选择'); return
+    }
+    if (!modelId.value || unavailableModel.value) { toast.warning('请先选择可用的对话模型'); return }
+  }
   // 按本次提交的用户消息查找原始正文。
-  const csv = !userMessageId && turnChoice.value?.selection.key === 'csv_statistics' ? turnChoice.value.selection : undefined
-  const content = userMessageId ? messages.value.find(item => item.id === userMessageId)?.content || '' : draft.value.trim() || (csv ? 'CSV 统计' : '')
+  const chosen = replyExport ?? (userMessageId ? undefined : turnChoice.value)
+  const csv = chosen?.selection.key === 'csv_statistics' ? chosen.selection : undefined
+  const content = replyExport ? replyExport.label : userMessageId ? messages.value.find(item => item.id === userMessageId)?.content || '' : draft.value.trim() || (csv ? 'CSV 统计' : '')
   // 按同一用户消息恢复其关联附件。
-  const files = userMessageId ? messages.value.find(item => item.id === userMessageId)?.attachments || [] : attachments.value
+  const files = replyExport ? [] : userMessageId ? messages.value.find(item => item.id === userMessageId)?.attachments || [] : attachments.value
+  const code = !userMessageId && !replyExport ? codeChoice.value : undefined
+  const codeMode = code?.codeMode
+  const delivery = codeDeliveryChecks(code?.codeChecks)
+  if (code) {
+    const issue = codeBlockedReason.value || codeInputError(files) || delivery.error
+    if (issue) { toast.warning(issue); return }
+    if (codeMode !== 'requested' && codeMode !== 'propose') { toast.warning('请重新选择沙箱编程模式'); return }
+  }
   // 仅向运行请求发送附件标识。
   const fileIds = files.map(file => file.id)
+  if (csv && workspaceChoice.value?.id && !turnChoice.value?.csvScope?.projects) {
+    toast.warning('当前工具仅支持个人会话；如项目试点已开放，请重新选择 CSV 统计')
+    return
+  }
+  if (csv?.source?.kind === 'local_node' && !turnChoice.value?.csvScope?.devices) {
+    toast.warning('当前部署未开放设备文件，请选择会话附件或项目文件')
+    return
+  }
+  if (csv?.delivery_mode === 'create_only' && (!workspaceChoice.value?.id || csvDeliveryWorkspace.value !== workspaceChoice.value.id)) {
+    toast.warning('无法确认目标设备支持新建副本，请核对项目绑定或选择仅服务器')
+    return
+  }
   if (csv && (csv.source ? files.length !== 0 : files.length !== 1 || !/\.csv$/i.test(files[0].name))) {
     toast.warning('请单独选择一份 CSV 附件、项目文件或设备文件')
     return
   }
   if (!content) { toast.warning('请填写希望依据附件完成的任务，或选择仅保存'); return }
-  const model = modelId.value!, skill = selectedSkill.value, scope = route.fullPath, authGeneration = currentAuthGeneration()
-  const chosen = userMessageId ? undefined : turnChoice.value
-  const runtime = userMessageId ? undefined : workflow.value?.runtime
+  const model = modelId.value!, skill = replyExport ? null : selectedSkill.value, scope = route.fullPath, authGeneration = currentAuthGeneration()
+  const runtime = userMessageId || code || replyExport ? undefined : workflow.value?.runtime
   const args = runtime ? Object.fromEntries(Object.entries(skillArguments.value).sort(([a], [b]) => a.localeCompare(b))) : undefined
   if (runtime && (fileIds.length < runtime.min_attachments || fileIds.length > runtime.max_attachments)) {
-    toast.warning('请按技能参数区要求选择附件')
+    toast.warning(runtime.max_attachments === 0 ? '此技能不接收附件，请先移除附件' : '请按技能参数区要求选择附件')
     return
   }
   const fields = runtime?.input_schema.properties || {}
   const fromMessage = runtime?.message_argument
   if (fromMessage && args?.[fromMessage] === undefined && textLength(content) > (fields[fromMessage]?.maxLength ?? Infinity)) {
-    toast.warning('本条消息超过检索词长度，请展开检索设置并填写较短的公开检索词')
+    composer.value?.showSkillSettings()
+    toast.warning('本条消息超过检索词长度，请填写较短的公开检索词')
     return
   }
   if (runtime?.input_schema.required?.some(key => key !== fromMessage && args?.[key] === undefined && fields[key]?.default === undefined)) {
     toast.warning('请填写技能必填参数')
     return
   }
+  const selectedSource = replyExport || userMessageId ? undefined : externalSource.value
+  const source = selectedSource?.connector ?? selectedSource?.id
   const originalDraft = draft.value
   let submittedRevision = draftRevision
   sending.value = true
@@ -841,24 +1051,30 @@ async function sendPlanned(userMessageId?: string) {
     if (route.params.id !== id || operation !== generationEpoch || authGeneration !== currentAuthGeneration()) return
     // 不确定是否已创建时，用户再次提交相同请求必须恢复同一后台任务。
     // 权限字段与 startTask 同步读取；待保存的权限仍由 permissionFields 阻止提交。
-    const key = JSON.stringify([id, content, fileIds, model, skill?.id, skill?.version, skill?.release_id, chosen?.selection, detail.value?.workspace_revision, workspaceChoice.value?.id, permissionFields(id), ...(args ? [args] : [])])
+    if (code && codeBlockedReason.value) throw new Error(codeBlockedReason.value)
+    const selection = code ? undefined : chosen?.selection
+    const key = JSON.stringify([id, content, fileIds, model, skill?.id, skill?.version, skill?.release_id, selection, detail.value?.workspace_revision, workspaceChoice.value?.id, permissionFields(id), ...(args ? [args] : []), ...(codeMode ? [codeMode] : []), ...(delivery.checks.length ? [delivery.checks] : []), ...(source ? [source] : [])])
     const localKey = authGeneration + '/' + key
-    const requestId = pendingRequest(activeDraftKey, key, pendingPlans.get(localKey) || crypto.randomUUID())
+    const requestScope = replyExport ? activeDraftKey + '/reply-export' : activeDraftKey
+    const requestId = pendingRequest(requestScope, key, pendingPlans.get(localKey) || crypto.randomUUID())
     pendingPlans.set(localKey, requestId)
-    const created = await startTask(id, content, requestId, fileIds, chosen?.selection, detail.value?.workspace_revision ?? 0,
-      undefined, chosen ? undefined : skill?.release_id, args)
+    const created = await startTask(id, content, requestId, fileIds, selection, detail.value?.workspace_revision ?? 0,
+      undefined, chosen ? undefined : skill?.release_id, args, codeMode, delivery.checks, source)
     if (operation !== generationEpoch || route.params.id !== id || authGeneration !== currentAuthGeneration()) return
     markSubmitted(id)
     pendingPlans.delete(localKey)
-    clearPendingRequest(activeDraftKey, requestId)
+    clearPendingRequest(requestScope, requestId)
     submittedPlan.value = created
     taskChanged(created)
     void activity.refresh()
     // 仅清除本次从输入框提交的原稿。等待响应期间即使用户改回相同文字，修订号也能识别出新的编辑。
-    const unchanged = !userMessageId && draft.value === originalDraft && draftRevision === submittedRevision
-    if (unchanged) { draft.value = ''; attachments.value = []; argumentDraft.value = undefined }
+    const unchanged = !replyExport && !userMessageId && draft.value === originalDraft && draftRevision === submittedRevision
+    if (unchanged) { draft.value = ''; attachments.value = [] }
+    // 等待接单时允许继续编辑正文，上一条的检索词和联网申请不能随新正文再次提交。
+    if (runtime && argumentDraft.value?.releaseId === workflow.value?.releaseId) argumentDraft.value = undefined
     if (chosen && (unchanged || turnChoice.value === chosen)) turnChoice.value = undefined
-    pendingConversationDraft.value = null
+    if (selectedSource && externalSource.value === selectedSource) externalSource.value = undefined
+    if (!replyExport) pendingConversationDraft.value = null
     followOutput = true
     // 任务已经创建，侧栏会话清单刷新失败时仍可继续更新当前会话的进度卡片。
     await Promise.all([load(true, true), chats.load().catch(() => {})])
@@ -891,6 +1107,7 @@ async function send(userMessageId?: string, retryFrom?: string) {
   const chosenSkill = selectedSkill.value
   const chosenKnowledge = [...knowledgeIds.value]
   const chosenMode = chatMode.value
+  const writeHint = userMessageId ? undefined : feishuWrite.value
   const explicit = userMessageId ? undefined : turnChoice.value?.selection
   if (!retryFrom && (chosenMode === 'plan' || workflow.value || (explicit && (!!detail.value?.agent_key || explicit.kind === 'tool' || explicit.kind === 'expert' || (fileIds.length && !askFilesEnabled.value))))) {
     await sendPlanned(userMessageId); return
@@ -928,13 +1145,14 @@ async function send(userMessageId?: string, retryFrom?: string) {
       ...(userMessageId ? { user_message_id: userMessageId } : { content, attachment_ids: fileIds }) }, controller.signal, /** 按生成代次接收真实 SSE，分别处理开始、上下文、增量和终态，过期流不写入新会话。 */ event => {
       if (epoch !== generationEpoch) return
       if (event.type === 'started' || event.type === 'accepted') {
+        if (writeHint) rememberReplyWrite(activeDraftKey, event.run_id, writeHint)
         markSubmitted(conversationId)
         clearPendingRequest(activeDraftKey, requestId)
         pendingPlans.delete(requestKey)
       }
       if (event.type === 'accepted') {
         const unchanged = draft.value === originalDraft && draftRevision === submittedRevision
-        if (unchanged) { draft.value = ''; attachments.value = [] }
+        if (unchanged) { draft.value = ''; attachments.value = []; feishuWrite.value = undefined }
         if (unchanged || turnChoice.value?.selection === explicit) turnChoice.value = undefined
         void activity.refresh()
         return
@@ -948,7 +1166,7 @@ async function send(userMessageId?: string, retryFrom?: string) {
         messages.value.push({ id: event.run_id, role: 'assistant', content: '', created_at: new Date().toISOString(), status: 'streaming',
           reply_to_id: event.user_message.id, attachments: [], run: { model_name: event.model_name, model_label: selected?.name, ...(event.skill ? { skill: event.skill } : {}), ...(event.mode ? { mode: event.mode } : {}) } })
         const unchanged = !userMessageId && draft.value === originalDraft && draftRevision === submittedRevision
-        if (unchanged) draft.value = ''
+        if (unchanged) { draft.value = ''; feishuWrite.value = undefined }
         if (fileIds.length) attachments.value = attachments.value.filter(file => !fileIds.includes(file.id))
         if (explicit && (unchanged || turnChoice.value?.selection === explicit)) turnChoice.value = undefined
         if (unchanged && fileIds.length) clearedRevision = draftRevision
@@ -1004,10 +1222,10 @@ function updateFeedback(id: string, feedback: MessageFeedback) {
 function remember(message: ChatMessage) { useMemoryDraft().draft = { content: message.content, message_id: message.id }; void router.push('/memory') }
 </script>
 <template>
-  <div class="workspace qa-workspace" :class="{ 'has-conversation': route.params.id, 'is-empty-chat': empty, 'preview-open': previewOpen && !detail?.agent_key, 'preview-expanded': previewExpanded }">
-    <TurnCapabilityPicker v-if="pickerOpen" :filter="pickerFilter" @select="chooseCapability" @close="pickerOpen = false" />
+  <div class="workspace qa-workspace" :class="{ 'has-conversation': route.params.id, 'is-empty-chat': empty }">
+    <TurnCapabilityPicker v-if="pickerOpen" :filter="pickerFilter" :code-blocked-reason="codeBlockedReason" @select="chooseCapability" @close="closeCapabilities" />
     <EvidenceHandoff v-if="handoffMessage && route.params.id" :key="String(route.params.id)" :conversation-id="String(route.params.id)" :target="handoffTarget" :initial-message="handoffMessage" :messages="messages" @close="handoffMessage = ''" />
-    <div v-if="detail?.agent_key" class="turn-expert-actions"><NButton size="small" @click="temporaryExpertTurn ? (turnChoice = undefined, temporaryExpertTurn = false) : openCapabilities()">{{ temporaryExpertTurn ? '返回专家工作区' : '当前对话使用其他能力' }}</NButton><NButton v-if="!temporaryExpertTurn" size="small" text @click="showConversationHistory">查看对话记录</NButton></div>
+    <div v-if="detail?.agent_key" class="turn-expert-actions"><NButton size="small" @click="temporaryExpertTurn ? (removeTurnChoice(), temporaryExpertTurn = false) : openCapabilities()">{{ temporaryExpertTurn ? '返回专家工作区' : '当前对话使用其他能力' }}</NButton><NButton v-if="!temporaryExpertTurn" size="small" text @click="showConversationHistory">查看对话记录</NButton></div>
     <AgentConversationView v-if="detail?.agent_key && !temporaryExpertTurn" :key="detail.id" :conversation="detail" :launching="agentLaunching" :initial-draft="pendingConversationDraft?.conversationId === detail.id ? pendingConversationDraft.text : ''" :initial-attachments="pendingConversationDraft?.conversationId === detail.id ? pendingConversationDraft.attachments : []" :initial-submission="pendingConversationDraft?.conversationId === detail.id ? pendingConversationDraft.initialExpertSubmission : undefined" @initial-submit-consumed="consumeInitialExpertSubmission" @agent-change="changeAgent" />
     <template v-else>
     <Teleport defer to="#conversation-header-slot">
@@ -1018,20 +1236,57 @@ function remember(message: ChatMessage) { useMemoryDraft().draft = { content: me
     <div class="conversation-main" :class="{ 'chat-start': empty }" :inert="previewOpen && previewModal">
     <div v-if="!route.params.id" class="chat-landing"><ConversationWelcome animate-entrance :can-chat="auth.can('chat:use')" :can-use-agents="canStageExpert" :scene="expertSceneActive ? 'expert' : 'chat'" :scene-disabled="entrySceneDisabled" @scene-change="changeEntryScene" /></div>
     <template v-else>
-      <NSpin class="conversation-content" :show="loading"><div ref="viewportEl" class="message-list" :class="{ 'empty-message-list': empty }" @scroll="trackScroll"><div class="message-thread"><div v-if="error" class="inline-error">{{ error }} <NButton text @click="load(true, true)">重试</NButton></div><ConversationWelcome v-else-if="!messages.length && !fallbackPlan && !loading" class="conversation-empty" :can-chat="auth.can('chat:use')" :can-use-agents="canStageExpert" :scene="expertSceneActive ? 'expert' : 'chat'" :scene-disabled="entrySceneDisabled" @scene-change="changeEntryScene" /><ConversationMessage v-for="item in messages" :key="item.id" :id="'message-' + item.id" tabindex="-1" :conversation-id="String(route.params.id)" :message="item" :handoff-enabled="handoffEnabled" :academic-handoff-enabled="academicHandoffEnabled" :can-reuse-files="(chatMode === 'plan' || askFilesEnabled) && auth.can('files:read')" :reuse-files-label="chatMode === 'ask' ? '用这些附件提问' : undefined" @refresh-sources="load(true)" @reuse-files="reusePlanFiles" :busy="busy" :elapsed-ms="generating && item.id === runId ? elapsedMs : undefined" :active-file-id="previewOpen ? previewKey : undefined" :can-stop="item.status === 'streaming' && !item.run?.task_run_id && item.id === runningMessage?.id" :stopping="stopping" @stop="stopGeneration" :can-regenerate="!item.run?.file_unavailable && !item.run?.knowledge_unavailable && !item.run?.task_run_id && !!modelId && (item.role === 'user' ? item.id === lastUser?.id && !lastAssistant : item.id === lastAssistant?.id)" @handoff="/* 将用户选定的消息与目标传给证据移交面板。 */ (id, target) => { handoffMessage = id; handoffTarget = target }" @regenerate="send" @remember="remember" @feedback-change="updateFeedback" @task-changed="taskChanged" @preview-file="previewFile" @rendered="scrollAnswer" /><div v-if="fallbackPlan" class="message assistant"><TaskRunCard :run-id="fallbackPlan.id" :active-file-id="previewOpen ? previewKey : undefined" @changed="taskChanged" @preview="previewFile" /><MarkdownReply v-if="fallbackPlan.state.final" :content="fallbackPlan.state.final" @rendered="scrollAnswer" /></div><NButton v-if="messages.length < total" :disabled="busy" :loading="loading" @click="load(false)">继续加载（{{ messages.length }}/{{ total }}）</NButton><div ref="listEl" /></div></div><button v-if="showLatest" type="button" class="jump-to-latest" aria-label="回到最新消息" title="回到最新消息" @click="jumpToLatest"><ArrowDown :size="18" /></button></NSpin>
+      <NSpin class="conversation-content" :show="loading"><div ref="viewportEl" class="message-list" :class="{ 'empty-message-list': empty }" @scroll="trackScroll"><div class="message-thread"><div v-if="error" class="inline-error">{{ error }} <NButton text @click="load(true, true)">重试</NButton></div><ConversationWelcome v-else-if="!messages.length && !fallbackPlan && !loading" class="conversation-empty" :can-chat="auth.can('chat:use')" :can-use-agents="canStageExpert" :scene="expertSceneActive ? 'expert' : 'chat'" :scene-disabled="entrySceneDisabled" @scene-change="changeEntryScene" /><ConversationMessage v-for="item in messages" :key="item.id" :id="'message-' + item.id" tabindex="-1" :conversation-id="String(route.params.id)" :message="item" :handoff-enabled="handoffEnabled" :academic-handoff-enabled="academicHandoffEnabled" :can-reuse-files="(chatMode === 'plan' || askFilesEnabled) && auth.can('files:read')" :reuse-files-label="chatMode === 'ask' && !item.run?.task_run_id ? '用这些附件提问' : undefined" @refresh-sources="load(true)" @export-document="sendPlanned(undefined, $event)" @reuse-files="reusePlanFiles" :busy="busy" :elapsed-ms="generating && item.id === runId ? elapsedMs : undefined" :active-file-id="previewOpen ? previewKey : undefined" :can-stop="item.status === 'streaming' && !item.run?.task_run_id && item.id === runningMessage?.id" :stopping="stopping" @stop="stopGeneration" :can-regenerate="!item.run?.file_unavailable && !item.run?.knowledge_unavailable && !item.run?.task_run_id && !!modelId && (item.role === 'user' ? item.id === lastUser?.id && !lastAssistant : item.id === lastAssistant?.id)" @handoff="/* 将用户选定的消息与目标传给证据移交面板。 */ (id, target) => { handoffMessage = id; handoffTarget = target }" @regenerate="send" @remember="remember" @feedback-change="updateFeedback" @task-changed="taskChanged" @preview-file="previewFile" @rendered="scrollAnswer" /><div v-if="fallbackPlan" class="message assistant"><TaskRunCard :run-id="fallbackPlan.id" :active-file-id="previewOpen ? previewKey : undefined" @changed="taskChanged" @preview="previewFile" /><MarkdownReply v-if="fallbackPlan.state.final" :content="fallbackPlan.state.final" @rendered="scrollAnswer" /></div><NButton v-if="messages.length < total" :disabled="busy" :loading="loading" @click="load(false)">继续加载（{{ messages.length }}/{{ total }}）</NButton><div ref="listEl" /></div></div><button v-if="showLatest" type="button" class="jump-to-latest" aria-label="回到最新消息" title="回到最新消息" @click="jumpToLatest"><ArrowDown :size="18" /></button></NSpin>
     </template>
     <HomeExpertChoices v-if="expertSceneActive" :key="[route.path, auth.user?.membership_id].join(':')" :selected="draftExpert" :disabled="entrySceneDisabled"
       @select="stageExpert" @example="useExpertExample" @show-all="composer?.browseExperts()" />
     <section v-else-if="empty && prompts.length" class="chat-suggestions" aria-label="为你推荐"><p>为你推荐</p><button v-for="prompt in prompts" :key="prompt.title" type="button" @click="choosePrompt(prompt)"><component :is="prompt.icon" :size="15" /><span>{{ prompt.title }}</span><span>{{ prompt.text }}</span><ArrowUpRight :size="13" /></button></section>
-    <ConversationComposer :landing="empty" :agent="expertSceneActive ? draftExpert : undefined" :expert-draft="expertSceneActive" :agent-files="expertSceneActive"
-      :hint="expertSceneActive ? (draftExpert ? '可随任务附加需要处理的文件。' : '选择专家后即可运行任务。') : undefined"
+    <ConversationComposer :connection-picker="!expertSceneActive && !codeChoice && !feishuInput" v-model:source="externalSource" v-model:feishu-write="feishuWrite"
+      :source-blocked="sourceBlocked" :source-plan="chatMode !== 'plan' && !turnChoice" :landing="empty" :agent="expertSceneActive ? draftExpert : undefined" :expert-draft="expertSceneActive" :agent-files="expertSceneActive"
+      :turn-skill="expertSceneActive ? undefined : turnSkill" :custom-query="customQuery"
+      :can-pin-skill="canPinSkill"
+      @remove-turn-skill="removeTurnChoice" @pin-skill="pinTurnSkill"
+      :code-task="!!codeChoice" :placeholder="codeChoice ? '描述要处理的数据、统计规则和交付文件…'
+        : !expertSceneActive && searchArgument ? (customQuery ? '描述希望如何整理检索结果…' : '输入公开检索词，点技能选择资料源…') : undefined"
+      :hint="codeChoice ? '仅本条按规划任务执行。程序离线运行，原件只读。' : expertSceneActive ? (draftExpert ? '可随任务附加需要处理的文件。' : '选择专家后即可运行任务。') : searchHint"
       :draft-full-access="route.params.id ? undefined : draftFullAccess" @update:draft-full-access="draftFullAccess = $event"
       v-model:read-attachments="readAttachments" :turn-picker="!expertSceneActive" :turn-label="expertSceneActive ? undefined : turnChoice?.label" @turn-picker="openCapabilities" :ask-files-enabled="askFilesEnabled" :allow-draft-while-busy="!loading && !agentLaunching" :conversation-id="detail?.id" v-if="auth.can('chat:use')" ref="composer" v-model:draft="draft" v-model:attachments="attachments" :scope-key="route.fullPath" :model-id="modelId" :models="composerModels" :skills="skills" :selected-skill="turnChoice || expertSceneActive ? null : selectedSkill" :mode="expertSceneActive ? 'ask' : chatMode" :knowledge="knowledgeBases" :knowledge-ids="knowledgeIds" :apply-knowledge="applyKnowledge" @knowledge-change="changeKnowledge" :busy="busy" :generating="generating || !!runningMessage || !!activeFallbackPlan" :model-saving="modelSaving" :options-loading="optionsLoading" :options-error="optionsError" :unavailable-model="unavailableModel" @agent-change="chooseComposerExpert" @agent-remove="draftExpert = undefined" @skill-change="chooseSkillThisTurn" @mode-change="changeMode" @model-change="changeModel" @refresh-models="loadOptions" @upload-state="uploading = $event" @save="save()" @save-only="save(true)" :stopping="stopping" @stop="stopGeneration">
+      <template #skill-settings>
+        <SkillArguments v-if="workflow && searchArgument" :key="workflow.releaseId" :runtime="workflow.runtime"
+          :values="skillArguments" :message-text="draft" :disabled="busy" @change="setSkillArgument" />
+      </template>
+      <template #tools>
+        <button v-if="feishuInput" type="button" class="feishu-input" :disabled="busy" aria-label="移除飞书连接器"
+          title="本次使用飞书，点击移除" @click="feishuInput = undefined; focusComposer()">
+          <FeishuMark />飞书<span aria-hidden="true">×</span>
+        </button>
+        <RouterLink v-if="connectorDraft && !busy" class="original-draft" to="/">返回原草稿</RouterLink>
+        <label v-if="!expertSceneActive && searchPermission" class="search-permission"
+          title="勾选后仅本条可申请使用公开资料源，执行仍受权限和审批限制。关闭时不会联网检索。">
+          <input type="checkbox" :disabled="busy || uploading || modelSaving"
+            :aria-label="searchPermission.title || '允许申请公开资料检索'" :checked="skillArguments.external_search === true"
+            @change="setSkillArgument('external_search', ($event.target as HTMLInputElement).checked)" />
+          联网检索
+        </label>
+      </template>
       <template #turn-selection>
-        <div v-if="turnChoice && !expertSceneActive" class="turn-selection">
+        <CsvAttachmentShortcut v-if="!externalSource && !expertSceneActive && !turnChoice && !detail?.agent_key && auth.can('agents:use') && attachments.length === 1 && /\.csv$/i.test(attachments[0].name)"
+          :key="attachments[0].id" :file="attachments[0]" :in-project="!!workspaceChoice?.id"
+          :disabled="busy || uploading || modelSaving" @select="chooseCapability" />
+        <div v-if="turnChoice && !turnSkill && !expertSceneActive" class="turn-selection">
           <span class="turn-choice-chip"><strong>{{ turnChoice.label }}</strong><small v-if="turnChoice.releaseNo">发布 v{{ turnChoice.releaseNo }}</small><small v-else-if="turnChoice.selection.kind === 'skill' && turnChoice.selection.version">v{{ turnChoice.selection.version }}</small></span>仅本条
-          <button v-if="turnChoice.selection.kind === 'skill' && !turnChoice.selection.parent_id && !detail?.agent_key && (!workflow || chatMode === 'plan')" type="button" :disabled="busy" @click="changeSkill(turnChoice.selection.definition_id!, turnChoice.selection)">设为会话默认</button>
-          <button type="button" :disabled="busy" @click="turnChoice = undefined; argumentDraft = undefined">移除</button>
+          <button type="button" :disabled="busy" @click="removeTurnChoice">移除</button>
+          <template v-if="codeChoice">
+            <label>执行方式
+              <select v-model="codeChoice.codeMode" :disabled="busy || uploading">
+                <option value="requested">使用沙箱处理文件</option>
+                <option value="propose">允许智能体建议用代码</option>
+              </select>
+            </label>
+            <small v-if="codeBlockedReason" role="alert">{{ codeBlockedReason }}</small>
+            <small v-else>请添加 1–10 个 CSV、XLSX、TXT 或 MD 文件，合计最多 50 MiB。发送后核对范围并授权。</small>
+            <CodeDeliveryChecks v-model="codeChoice.codeChecks" :disabled="busy || uploading" />
+          </template>
           <label v-if="turnChoice.selection.key === 'web_search'">检索来源
             <select :value="turnChoice.selection.search_source || 'crossref'" :disabled="busy" @change="turnChoice.selection.search_source = ($event.target as HTMLSelectElement).value as TurnSelection['search_source']">
               <option value="crossref">Crossref</option><option value="arxiv">arXiv</option>
@@ -1041,16 +1296,21 @@ function remember(message: ChatMessage) { useMemoryDraft().draft = { content: me
           <label v-if="turnChoice.selection.key.startsWith('export-')">导出来源
             <select :value="turnChoice.selection.source_file_id ? 'file/' + turnChoice.selection.source_file_id : turnChoice.selection.source_message_id ? 'reply/' + turnChoice.selection.source_message_id : ''" :disabled="busy" @change="selectExportSource(($event.target as HTMLSelectElement).value)">
               <option value="">选择本会话的稿件或回复</option>
+              <option v-if="turnChoice.selection.source_message_id && !exportSources.some(s => s.value === 'reply/' + turnChoice?.selection.source_message_id)"
+                :value="'reply/' + turnChoice.selection.source_message_id">已选择历史回复，提交时复核来源</option>
               <option v-for="source in exportSources" :key="source.value" :value="source.value">{{ source.label }}</option>
             </select>
           </label>
           <small v-if="turnChoice.selection.key === 'read_file'">请添加一个要读取的文件。</small>
           <CsvTaskSource v-if="turnChoice.selection.key === 'csv_statistics'" :workspace="workspaceChoice?.id"
-            :source="turnChoice.selection.source" :disabled="busy"
+            :allow-projects="turnChoice.csvScope?.projects" :allow-devices="turnChoice.csvScope?.devices"
+            :source="turnChoice.selection.source" :delivery-mode="turnChoice.selection.delivery_mode" :disabled="busy"
+            @available="csvDeliveryWorkspace = $event"
+            @delivery="delivery_mode => turnChoice && (turnChoice = { ...turnChoice, selection: { ...turnChoice.selection, delivery_mode } })"
             @change="source => turnChoice && (turnChoice = { ...turnChoice, selection: { ...turnChoice.selection, source } })" />
-          <small v-if="knowledgeIds.length && (workflow || turnChoice.selection.kind === 'tool' || turnChoice.selection.kind === 'expert' || (attachments.length && !askFilesEnabled))">本条任务使用所选材料。会话知识库用于普通问答。</small>
         </div>
-        <SkillArguments v-if="workflow && !expertSceneActive" :key="workflow.releaseId" :runtime="workflow.runtime" :values="skillArguments" :message-text="draft"
+        <small v-if="!expertSceneActive && knowledgeIds.length && turnChoice && (workflow || turnChoice.selection.kind === 'tool' || turnChoice.selection.kind === 'expert' || (attachments.length && !askFilesEnabled))">本条任务使用所选材料。会话知识库用于普通问答。</small>
+        <SkillArguments v-if="workflow && !searchArgument && !expertSceneActive" :key="workflow.releaseId" :runtime="workflow.runtime" :values="skillArguments" :message-text="draft"
           :disabled="busy" @change="setSkillArgument" />
       </template>
     </ConversationComposer>
@@ -1062,18 +1322,34 @@ function remember(message: ChatMessage) { useMemoryDraft().draft = { content: me
 </template>
 
 <style scoped>
+.feishu-input { display:inline-flex; align-items:center; gap:6px; padding:0 8px; height:30px; flex-shrink:0; border:1px solid var(--border-accent); border-radius:9px; background:var(--accent-soft); color:var(--text-primary); font:inherit; font-size:13px; cursor:pointer }
+.feishu-input svg { width:19px; height:19px }
+.feishu-input span { color:var(--text-secondary); font-size:16px }
+.original-draft { color:var(--text-secondary); font-size:12px; white-space:nowrap; text-decoration:none }
+.original-draft:hover { color:var(--accent); text-decoration:underline }
 .turn-selection,.turn-expert-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:4px 0 8px;color:var(--text-secondary);font-size:13px}
+.search-permission { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 7px; font-size: 12px; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.search-permission input { margin: 0; width: 14px; height: 14px; accent-color: var(--accent); }
+.search-permission:has(:checked) { color: var(--accent); }
 .turn-expert-actions{flex:none;padding-inline:var(--chat-gutter,16px)}
-.turn-expert-actions ~ .agent-chat{flex:1;min-height:0;width:100%}
+.turn-expert-actions ~ :deep(.agent-chat){flex:1;min-height:0;width:100%}
 .turn-selection strong{color:var(--text-primary)}.turn-selection select{max-width:min(44vw,360px)}
 .turn-choice-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;background:var(--accent-soft);border-radius:7px}
 .turn-selection button,.turn-selection select{font:inherit;color:inherit;border:1px solid var(--border-soft);border-radius:6px;background:var(--surface);padding:3px 8px}
 .workspace.qa-workspace{flex-direction:row;min-width:0;overflow:hidden}
 .workspace.qa-workspace:has(>.turn-expert-actions){flex-direction:column}
 .conversation-main{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;height:100%}
-.preview-open>.conversation-main{--chat-gutter:20px}
-.preview-open>:deep(.document-preview){flex:0 0 49%;max-width:70%;min-width:360px}
-.preview-expanded>.conversation-main{display:none}
-.preview-expanded>:deep(.document-preview){flex:1;max-width:none}
-@media(max-width:1100px){.preview-open>:deep(.document-preview){max-width:none;min-width:0;width:100%}}
+/* 普通任务、专家会话及其历史记录共用分栏。专家操作只占左栏首行。 */
+.workspace.qa-workspace:has(> .document-preview[role="complementary"]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max(360px, 49%);
+  grid-template-rows: auto minmax(0, 1fr);
+  --chat-gutter: 20px;
+}
+.qa-workspace > :deep(.conversation-main),
+.qa-workspace > :deep(.agent-chat) { grid-area: 2 / 1; }
+.qa-workspace > :deep(.document-preview) { grid-area: 1 / 2 / -1; width: 100%; }
+.qa-workspace:has(> .document-preview[aria-modal]) > .turn-expert-actions,
+.qa-workspace:has(> .preview-is-expanded) > :deep(.agent-chat),
+.qa-workspace:has(> .preview-is-expanded) > .conversation-main { display: none; }
 </style>

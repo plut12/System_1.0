@@ -260,7 +260,7 @@ async function upload() {
     </ul>
     <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
     <template #footer>
-      <div class="ws-actions">
+      <div class="ws-modal-actions">
         <NButton v-if="intent && !busy && !finished" quaternary @click="clear">清除本次待办</NButton>
         <NButton :disabled="hashing || busy" @click="end">{{ finished ? '完成' : '关闭' }}</NButton>
         <NButton

@@ -2,21 +2,22 @@
 import { watch, type Ref } from 'vue'
 import { useAuth } from '../stores/auth'
 import type { Attachment } from '../api/conversation'
-import { draftKey, draftGeneration, readConversationDraft, writeConversationDraft } from '../lib/conversationDrafts'
+import { draftKey, draftGeneration, readConversationDraft, writeConversationDraft, type SourceRef } from '../lib/conversationDrafts'
 
 /** 专家页面按会话隔离；交接时明确传入的草稿优先于本地保存的输入。 */
-export function useConversationDraft(conversationId: string, text: Ref<string>, attachments: Ref<Attachment[]>) {
+export function useConversationDraft(conversationId: string, text: Ref<string>, attachments: Ref<Attachment[]>, source?: Ref<SourceRef | undefined>) {
   const auth = useAuth(), generation = draftGeneration()
   const key = draftKey(auth.user?.org.id || '', auth.user?.membership_id || '', conversationId)
-  if (!text.value && !attachments.value.length) {
+  if (!text.value && !attachments.value.length && !source?.value) {
     const saved = readConversationDraft(key)
     text.value = saved.text; attachments.value = saved.attachments
+    if (source) source.value = saved.source
   }
   let revision = 0
-  // 记录草稿修订并只在仍有聊天权限时持久化当前文本与附件。
-  watch([text, attachments], () => {
+  // 仅保存外部来源的引用和有效期，资料正文留在服务端。
+  watch([text, attachments, ...(source ? [source] : [])], () => {
     revision++
-    if (auth.can('chat:use')) writeConversationDraft(key, { text: text.value, attachments: attachments.value }, generation)
+    if (auth.can('chat:use')) writeConversationDraft(key, { text: text.value, attachments: attachments.value, source: source?.value }, generation)
   }, { flush: 'sync', deep: true, immediate: true })
   return {
     // 取得提交时的草稿修订号，用于响应返回后的比较。

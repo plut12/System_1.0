@@ -82,6 +82,10 @@ def cancel(run_id: UUID, request: Request, db: DB, ctx: CTX):
     require(ctx, 'chat:use')
     row = runs.cancel(db, ctx, run_id)
     audit(db, ctx, request, 'task.cancel', 'task_run', row.id)
+    if row.request.get('_integration') or row.request.get('_connector_grant'):
+        return {'id': row.id, 'conversation_id': row.conversation_id, 'status': row.status,
+                'revision': row.revision, 'event_sequence': row.event_sequence,
+                'state': {'tasks': [], 'artifacts': []}, 'actions': [], 'events': []}
     if row.request.get('handoff'):
         from app.services.knowledge_access import dependencies_allowed
         deps = row.request['knowledge_dependencies']
@@ -102,8 +106,23 @@ def retry(run_id: UUID, request: Request, db: DB, ctx: CTX):
 
 
 @router.post('/task-runs/{run_id}/sandbox/reconcile')
-async def reconcile_sandbox(run_id: UUID, ctx: CTX):
+async def reconcile_sandbox(run_id: UUID, ctx: CTX, db: DB):
     from app.modules.agents.sandbox_execution import reconcile
 
     require(ctx, 'chat:use')
-    return await reconcile(ctx.org_id, ctx.member.id, run_id)
+    org, owner = ctx.org_id, ctx.member.id
+    if '_code' in runs.own(db, org, owner, run_id).request:
+        from app.modules.agents.code_transfer import reconcile as reconcile_code
+        db.rollback()
+        return await reconcile_code(org, owner, run_id)
+    db.rollback()
+    return await reconcile(org, owner, run_id)
+
+
+@router.get('/task-runs/{run_id}/code/scripts/{version}')
+def code_version(run_id: UUID, version: int, ctx: CTX, db: DB):
+    from app.modules.agents.code_tasks import script_for_owner
+    require(ctx, 'chat:use')
+    from fastapi.responses import JSONResponse
+    payload = script_for_owner(db, runs.own(db, ctx.org_id, ctx.member.id, run_id), ctx, version)
+    return JSONResponse(payload, headers={'Cache-Control':'private, no-store'})

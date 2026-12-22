@@ -1,0 +1,10 @@
+{
+  "closeout": {"jobs":[
+    {"id":"baseline","member_key":"project-mandate","task":"核对目标和批准变更在结题截止日的适用版本，列出生效依据。","context":"","after":[],"required":true},
+    {"id":"results","member_key":"project-analysis","task":"对照指标和核定表检查统计期、排除、跨批去重及来源，不自行合计。","context":"","after":["baseline"],"required":true},
+    {"id":"works","member_key":"project-paper","task":"核实成果编号、项目归属、发表或登记状态与证明位置，标出重复项。","context":"","after":["baseline"],"required":true},
+    {"id":"summary","member_key":"project-summary","task":"按指标对账形成总结提要，分列交付、签收与正式验收的不同证据。","context":"","after":["baseline","results","works"],"required":true},
+    {"id":"archive","member_key":"project-archive","task":"仅按清单条号列必交缺件和版本，核对签章状态。建议核查材料分列，不能擅自扩大清单。","context":"","after":["baseline","results","works"],"required":true},
+    {"id":"audit","member_key":"project-evidence-audit","task":"将目录每个必交件反查清单条号，复核指标、签收和验收主张，剔除清单外的强制补件。","context":"","after":["baseline","results","summary","archive"],"required":true}
+  ]}
+}

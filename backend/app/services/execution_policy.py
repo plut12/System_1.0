@@ -2,6 +2,7 @@
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,7 +15,10 @@ from app.models.entities import Conversation, Message, Organization
 VERSION = 1
 SOURCES = {'arxiv': 'export.arxiv.org', 'crossref': 'api.crossref.org',
            'wikipedia': 'en.wikipedia.org', 'github': 'api.github.com'}
-EFFECTS = {'read_knowledge_excerpt': 'read', 'record_material_note': 'read', 'web_search': 'public_search', 'save_markdown': 'personal_artifact',
+EFFECTS = {'github_list_open_prs': 'read', 'github_get_pr_summary': 'read',
+    'research_rate': 'read', 'project_budget': 'read', 'project_field_check': 'read',
+    'lark_cli': 'read', 'lark_reference': 'read',
+    'read_knowledge_excerpt': 'read', 'record_material_note': 'read', 'web_search': 'public_search', 'save_markdown': 'personal_artifact',
     'write_document_section': 'personal_artifact', 'assemble_document': 'personal_artifact',
     'export_document': 'personal_artifact', 'list_files': 'read', 'read_file': 'read',
     'load_skill': 'read', 'read_package_resource': 'read', 'execute_skill': 'model',
@@ -111,12 +115,33 @@ def evaluate_action(db, run, name, arguments, action_id, *, state=None):
     digest = arguments_digest(arguments)
     org, policy = org_policy(db, run.org_id)
     scope = {'source': arguments.get('source', 'arxiv')} if effect == 'public_search' else {'kind': 'own_run'}
-    restricted = effect == 'public_search' and bool(state.get('_restricted_context'))
+    feishu_search = name == 'web_search' and bool(getattr(run, 'request', {}).get('_lark_skill'))
+    restricted = effect == 'public_search' and (feishu_search or bool(state.get('_restricted_context')))
+    if feishu_search:
+        scope.update(kind='feishu_search', date_window=arguments.get('_date_window'))
+    if name in {'github_list_open_prs', 'github_get_pr_summary'}:
+        scope = {'kind': 'connector_read', 'grant': run.request.get('_connector_grant')}
+        restricted = True
+    if name == 'lark_cli':
+        risk = arguments.get('_risk')
+        if risk in ('write', 'high-risk-write'):
+            effect = 'connector_write'
+        restricted = True
+        scope = {'kind': 'feishu_cli', 'grant': run.request.get('_integration'),
+                 'account_label': arguments.get('_account_label'), 'skill': run.request.get('_lark_skill'),
+                 'risk': risk, 'effect': 'write' if effect == 'connector_write' else 'read'}
+        if arguments.get('_resolved_skill'):
+            scope['resolved_skill'] = arguments['_resolved_skill']
     decision, source, reason = 'allow', 'default_policy', 'ROUTINE_AUTHORIZED_OPERATION'
     if not effect:
         decision, source, reason = 'deny', 'org_policy', 'UNREGISTERED_EFFECT'
     elif effect in policy.deny_effects:
         decision, source, reason = 'deny', 'org_policy', 'ORGANIZATION_DENIED'
+    elif name == 'lark_cli' and risk not in ('schema', 'help'):
+        if policy.restricted_external == 'deny' or 'read' in policy.deny_effects:
+            decision, source, reason = 'deny', 'org_policy', 'RESTRICTED_CONTEXT_EXTERNAL_DENIED'
+        else:
+            decision, reason = 'ask', 'FEISHU_CLI_CONFIRMATION'
     elif effect == 'sandbox_compute':
         if not policy.allow_sandbox_compute or {'read', 'personal_artifact'} & set(policy.deny_effects):
             decision, source, reason = 'deny', 'org_policy', 'SANDBOX_COMPUTE_DENIED'
@@ -175,10 +200,15 @@ def grant_action(db, run, row, state, once):
         fail(403, 'EXECUTION_POLICY_DENIED', '当前策略禁止此操作，用户许可不能覆盖')
     if result['effect'] == 'sandbox_compute' and not once:
         fail(422, 'TASK_RESPONSE_INVALID', '隔离计算只支持仅允许这次或拒绝')
+    feishu = row.name == 'lark_cli' or result['scope'].get('kind') == 'feishu_search'
+    if feishu and not once:
+        fail(422, 'TASK_RESPONSE_INVALID', '飞书命令与关联检索仅允许逐次确认')
     grant = {key: result[key] for key in ('effect', 'scope', 'capability', 'arguments_sha256', 'policy_version', 'org_policy_revision', 'restricted')}
     grant.update(run_id=str(run.id), action_id=str(row.id) if once or result['restricted'] else None,
-                 expires_at=(datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+                 expires_at=(datetime.now(UTC) + (timedelta(minutes=5) if feishu else timedelta(hours=24))).isoformat(),
                  source='user_once' if once or result['restricted'] else 'user_run')
+    if result['effect'] == 'sandbox_compute':
+        grant['approval_id'] = str(uuid4())
     state['_permission_grants'] = (state.get('_permission_grants', []) + [grant])[-128:]
 
 

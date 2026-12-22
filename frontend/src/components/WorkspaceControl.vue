@@ -463,7 +463,7 @@ defineExpose({ browse: manage })
       </fieldset>
     </template>
     <template #footer>
-      <div class="ws-actions">
+      <div class="ws-modal-actions">
         <NButton :disabled="busy || binding" @click="dismiss">取消</NButton>
         <template v-if="target && !selectingMove">
           <NButton :disabled="busy" @click="chooseMove">移动当前会话</NButton>
@@ -614,33 +614,14 @@ defineExpose({ browse: manage })
   font-size: 12px;
   color: var(--text-muted);
 }
-.ws-modal {
-  width: min(460px, calc(100vw - 24px));
-  max-height: 90dvh;
-  overflow: auto;
-}
-.ws-modal code {
-  overflow-wrap: anywhere;
-}
-.ws-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-  margin: 8px 0;
-}
 .ws-modal fieldset {
+  min-width: 0;
   border: 1px solid var(--border-soft);
   max-height: 30vh;
   overflow: auto;
 }
 .ws-modal fieldset label {
   display: block;
-}
-.ws-preview {
-  width: min(820px, calc(100vw - 24px));
-  max-height: 88dvh;
-  overflow: auto;
 }
 @media (max-width: 640px) {
   .ws-trigger {

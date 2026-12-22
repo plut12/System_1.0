@@ -189,6 +189,7 @@ def save_base(scope: ExecutionScope, body: KnowledgeBaseIn, ident: UUID | None =
             row.revision += 1
         else:
             row = KnowledgeBase(org_id=scope.org_id, owner_id=scope.member_id)
+            db.add(row)
         old_visibility = row.visibility if ident else 'private'
         if body.visibility != old_visibility:
             check_scope(db, scope, 'rag:share')
@@ -196,8 +197,6 @@ def save_base(scope: ExecutionScope, body: KnowledgeBaseIn, ident: UUID | None =
                 access.require_kb(db, scope, ident, 'acl.manage')
         for key, value in body.model_dump(exclude={'expected_revision'}).items():
             setattr(row, key, value)
-        # 上面的权限查询会触发 autoflush，新库填完必填字段后再加入会话。
-        db.add(row)
         db.flush()
         if body.visibility != old_visibility:
             from app.models.access import KnowledgeGrant

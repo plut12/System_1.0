@@ -1,0 +1,39 @@
+/* 侧栏可在任意页面直接打开空间弹窗，不能依赖聊天页按需加载的样式。 */
+.ws-modal.n-card {
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+}
+.ws-modal.ws-preview { width: min(820px, calc(100vw - 32px)); }
+.ws-modal > .n-card-content {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.ws-modal > .n-card-content:not(:last-child) { padding-bottom: 0; }
+.ws-modal > .n-card-content > p:first-child { margin-top: 0; }
+.ws-modal > .n-card-content > p:last-child { margin-bottom: 0; }
+.ws-modal .n-card-header__main,
+.ws-files-header .n-drawer-header__main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.45;
+}
+.ws-actions, .ws-modal-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ws-actions { margin: 8px 0; }
+.ws-modal-actions { justify-content: flex-end; gap: 10px; padding-top: 20px; }
+.ws-modal-actions .n-button { min-width: 72px; }
+
+@media (max-width: 440px) {
+  .ws-modal.n-card > :is(.n-card-header, .n-card-content, .n-card__footer) { padding-inline: 16px; }
+  .ws-modal-actions:has(> :nth-child(3)) { display: grid; justify-content: stretch; }
+}

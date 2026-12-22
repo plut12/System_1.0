@@ -1,0 +1,10 @@
+{
+  "name": "report-reviewer",
+  "version": "1.0.0",
+  "description": "对照原始材料检查报告的证据和表述。",
+  "expertType": "agent",
+  "agentName": "report-reviewer",
+  "displayName": { "zh": "报告审校专家", "en": "Report Reviewer" },
+  "agents": ["./agents/report-reviewer.md"],
+  "haigong": { "publicSkills": ["evidence-check"] }
+}

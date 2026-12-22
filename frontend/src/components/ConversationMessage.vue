@@ -9,7 +9,10 @@ import { downloadAttachment, type AskFileCitation, type Attachment, type ChatMes
 import { useAuth } from '../stores/auth'
 import MarkdownReply from './MarkdownReply.vue'
 import AnswerActions from './AnswerActions.vue'
+import { exportableReply, transferableReply } from '../lib/toolShortcuts'
+import type { CapabilityChoice } from '../api/turnCapabilities'
 import TaskRunCard from './TaskRunCard.vue'
+import IntegrationSourceReview from './IntegrationSourceReview.vue'
 import LinkedAcademicResult from './LinkedAcademicResult.vue'
 import type { TaskRun } from '../api/tasks'
 import RagSources from './RagSources.vue'
@@ -18,8 +21,8 @@ import ArtifactCard from './ArtifactCard.vue'
 import WorkspaceLinkButton from './WorkspaceLinkButton.vue'
 import { chatExecutionSteps, chatStatusLabel, executionState } from '../lib/execution'
 
-const props = defineProps<{ conversationId: string; handoffEnabled?: boolean; academicHandoffEnabled?: boolean; canReuseFiles?: boolean; reuseFilesLabel?: string; message: ChatMessage; canRegenerate: boolean; busy: boolean; elapsedMs?: number; activeFileId?: string; canStop?: boolean; stopping?: boolean; taskTitle?: string }>()
-const emit = defineEmits<{ refreshSources: []; reuseFiles: [message: ChatMessage]; handoff: [messageId: string, target: 'plan' | 'academic']; regenerate: [userMessageId: string, retryFrom?: string]; stop: []; rendered: []; remember: [message: ChatMessage]; feedbackChange: [id: string, feedback: MessageFeedback]; taskChanged: [value: TaskRun]; previewFile: [file: Attachment] }>()
+const props = defineProps<{ conversationId: string; localExportOnly?: boolean; handoffEnabled?: boolean; academicHandoffEnabled?: boolean; canReuseFiles?: boolean; reuseFilesLabel?: string; message: ChatMessage; canRegenerate: boolean; busy: boolean; elapsedMs?: number; activeFileId?: string; canStop?: boolean; stopping?: boolean; taskTitle?: string }>()
+const emit = defineEmits<{ exportDocument: [choice: CapabilityChoice]; refreshSources: []; reuseFiles: [message: ChatMessage]; handoff: [messageId: string, target: 'plan' | 'academic']; regenerate: [userMessageId: string, retryFrom?: string]; stop: []; rendered: []; remember: [message: ChatMessage]; feedbackChange: [id: string, feedback: MessageFeedback]; taskChanged: [value: TaskRun]; previewFile: [file: Attachment] }>()
 const auth = useAuth(), toast = useMessage()
 const ragSources = ref<InstanceType<typeof RagSources>>()
 // 从候选来源中提取允许展示的引用编号。
@@ -67,6 +70,12 @@ async function locateFile(n: number) {
       <button v-if="!assistant && canReuseFiles && message.attachments.some(file => file.status === 'ready')" type="button" class="message-action-button"
         :disabled="busy" @click="emit('reuseFiles', message)">{{ reuseFilesLabel || '用这些附件重新拟定任务' }}</button>
       <template v-if="assistant">
+        <div v-if="message.run?.integration?.mode === 'live' && message.run.integration.service === 'github'" class="live-repository">
+          GitHub · {{ message.run.integration.resource }} · 本次任务只读
+        </div>
+        <IntegrationSourceReview v-else-if="message.run?.integration" :key="message.run.integration.id"
+          :cli="message.run.integration.service === 'feishu' && message.run.integration.action?.startsWith('lark-')"
+          :source-id="message.run.integration.id" @expired="emit('refreshSources')" />
         <LinkedAcademicResult v-if="message.run?.capability?.workspace_id" :key="message.run.capability.workspace_id" :id="message.run.capability.workspace_id" />
         <TaskRunCard v-else-if="message.run?.task_run_id" :run-id="message.run.task_run_id" :title="message.run.capability?.name || taskTitle" :active-file-id="activeFileId" @changed="emit('taskChanged', $event)" @preview="emit('previewFile', $event)" />
         <template v-if="!message.run?.task_run_id">
@@ -99,7 +108,12 @@ async function locateFile(n: number) {
         <p v-if="message.status === 'cancelled' && !message.run?.task_run_id" class="answer-stopped">已停止生成<template v-if="message.content">，已保留部分回答</template>。</p>
         <p v-if="message.run?.finish_reason === 'length' || message.run?.finish_reason === 'limit'" class="answer-stopped">回答已达到当前模型的最大输出长度。</p>
         <div class="answer-footer">
-        <AnswerActions :conversation-id="conversationId" :message-id="message.id" :content="message.content" :output-tokens="message.run?.task_run_id || message.run?.agent_run_id ? undefined : message.run?.diagnostics?.output_tokens" :feedback="message.feedback" :streaming="message.status === 'streaming'" :can-regenerate="canRegenerate && !!message.reply_to_id" :busy="busy" @regenerate="message.reply_to_id && emit('regenerate', message.reply_to_id, message.run?.skill?.release_id ? message.id : undefined)" @feedback-change="emit('feedbackChange', message.id, $event)" />
+        <AnswerActions :document-export="!localExportOnly && auth.can('agents:use') && auth.can('chat:use') && exportableReply(message)"
+          :transferable="auth.can('agents:use') && auth.can('chat:use') && transferableReply(message)"
+          :source-service="message.run?.integration?.service"
+          :evidence-report="handoffEnabled && !!message.run?.rag?.citations?.length && auth.can('agents:use') && auth.can('rag:read') && auth.can('files:write') && auth.can('files:read')"
+          @export-document="emit('exportDocument', $event)" @report="emit('handoff', message.id, 'plan')"
+          :conversation-id="conversationId" :message-id="message.id" :content="message.content" :output-tokens="message.run?.task_run_id || message.run?.agent_run_id ? undefined : message.run?.diagnostics?.output_tokens" :feedback="message.feedback" :streaming="message.status === 'streaming'" :can-regenerate="canRegenerate && !!message.reply_to_id" :busy="busy" @regenerate="message.reply_to_id && emit('regenerate', message.reply_to_id, message.run?.skill?.release_id ? message.id : undefined)" @feedback-change="emit('feedbackChange', message.id, $event)" />
         <div v-if="message.status !== 'streaming'" class="answer-metrics"><Clock3 :size="12" /><span v-if="message.run?.latency_ms !== undefined">总用时 {{ seconds(message.run.latency_ms) }}</span><span v-if="message.run?.diagnostics?.generation_ms !== undefined">模型生成 {{ seconds(message.run.diagnostics.generation_ms) }}</span><span>{{ message.run?.model_label || message.run?.model_name }}</span><span v-if="message.run?.permission_snapshot">{{ permissionLabel(message.run.permission_snapshot) }}</span><time :datetime="message.created_at">{{ formatTime(message.created_at) }}</time></div>
         </div>
       </template>
@@ -109,6 +123,7 @@ async function locateFile(n: number) {
 </template>
 
 <style scoped>
+.live-repository{width:fit-content;padding:4px 9px;margin-bottom:6px;border-radius:7px;background:var(--accent-soft);color:var(--accent);font-size:13px;overflow-wrap:anywhere}
 .sent-skill{display:inline-flex;align-items:center;gap:5px;vertical-align:baseline;margin-inline-end:8px;padding:1px 7px;border-radius:6px;background:var(--accent-soft);color:var(--accent);font-size:13px}.sent-skill small{font-size:11px}
 .workspace-message-attachment { display:flex; align-items:center; gap:4px; max-width:100% }
 .workspace-message-attachment .message-attachment { min-width:0 }

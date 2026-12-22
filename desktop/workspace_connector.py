@@ -138,7 +138,8 @@ class Client:
         self.transport = request.build_opener(_NoRedirect)
 
     def send(self, method, path, *, body=None, data=None, mime=None, size=None):
-        headers = {'User-Agent': 'Haigong-Directory-Connector/1'}
+        headers = {'User-Agent': 'Haigong-Directory-Connector/2',
+                   'X-Haigong-Connector-Capabilities': 'create_only_v2'}
         if self.token:
             headers['Authorization'] = 'Bearer ' + self.token
         if body is not None:
@@ -209,6 +210,8 @@ def _sync_job(state, row, client, job, formats, limit):
     job_id = str(UUID(job['id']))
     endpoint = '/jobs/' + job_id
     root, identity = Path(row['root_path']), json.loads(row['root_identity'])
+    create_only = job.get('delivery_mode') == 'create_only' and job['kind'] == 'write'
+    installation_started = False
     try:
         relative = job['relative_path']
         disk.parts(relative)
@@ -221,30 +224,66 @@ def _sync_job(state, row, client, job, formats, limit):
             return
         if job['kind'] != 'write':
             raise ValueError('服务器返回了未知任务类型')
+        mode = job.get('delivery_mode', 'standard')
+        if mode not in {'standard', 'create_only'} or (mode == 'create_only' and job.get('base_sha256') is not None):
+            raise disk.UnsafePath('设备拒绝不兼容的交付策略')
         receipt = state.rows('SELECT result FROM receipts WHERE binding=? AND job=?', (row['id'], job_id))
         if receipt:
             result = json.loads(receipt[0]['result'])
+            installation_started = True
+            if result.get('status') == 'installing':
+                raise disk.DeliveryUncertain('本地写入未留下完整回执，需核查实际文件')
+            if mode == 'create_only' and (result.get('job_id') != job_id or result.get('sha256') != job['sha256']
+                                         or result.get('size_bytes') != job['size_bytes']):
+                raise disk.DeliveryUncertain('本地回执与作业不一致')
         else:
             data = client.send('GET', endpoint + '/content', size=job['size_bytes'])
-            status, written = disk.write_delivery(root, identity, job, data)
+            reserved = False
+            def before_install(actual_path):
+                nonlocal reserved, installation_started
+                intent = {'status': 'installing', 'relative_path': actual_path, 'job_id': job_id,
+                          'size_bytes': job['size_bytes'], 'sha256': job['sha256']}
+                with closing(state.open()) as db, db:
+                    if not reserved:
+                        inserted = db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?,?)',
+                                              (row['id'], job_id, json.dumps(intent)))
+                        if not inserted.rowcount:
+                            raise BlockingIOError('该作业已由本机同步进程领取')
+                    else:
+                        db.execute('UPDATE receipts SET result=? WHERE binding=? AND job=?',
+                                   (json.dumps(intent), row['id'], job_id))
+                reserved = True
+                installation_started = True
+            status, written = disk.write_delivery(root, identity, job, data,
+                                                 before_install=before_install if mode == 'create_only' else None)
             result = {'status': status, 'relative_path': written, 'sha256': job['sha256']}
+            if mode == 'create_only':
+                result.update(job_id=job_id, size_bytes=job['size_bytes'])
             with closing(state.open()) as db, db:
                 db.execute('INSERT OR REPLACE INTO receipts VALUES (?,?,?)', (row['id'],job_id,json.dumps(result)))
                 db.execute('INSERT OR REPLACE INTO local_deliveries(binding,path_key,sha256) VALUES (?,?,?)',
                            (row['id'],written.casefold(),job['sha256']))
         client.send('POST', endpoint + '/ack', body=result)
-        state.execute('DELETE FROM receipts WHERE binding=? AND job=?', (row['id'],job_id))
+        if mode != 'create_only':
+            state.execute('DELETE FROM receipts WHERE binding=? AND job=?', (row['id'],job_id))
         return
     except disk.UnsafePath:
         code = 'UNSAFE_PATH'
     except disk.SourceChanged:
-        code = 'SOURCE_CHANGED'
+        code = 'DELIVERY_PREPARE_FAILED' if create_only and not installation_started else 'SOURCE_CHANGED'
+    except disk.DeliveryUncertain:
+        code = 'DELIVERY_UNCERTAIN'
     except FileNotFoundError:
-        code = 'SOURCE_MISSING' if job['kind'] == 'read' else 'LOCAL_IO'
+        if create_only:
+            code = 'DELIVERY_UNCERTAIN' if installation_started else 'DELIVERY_PREPARE_FAILED'
+        else:
+            code = 'SOURCE_MISSING' if job['kind'] == 'read' else 'LOCAL_IO'
     except (error.URLError, TimeoutError, ConnectionError):
         raise
-    except OSError:
+    except BlockingIOError:
         code = 'LOCAL_IO'
+    except (OSError, sqlite3.Error):
+        code = ('DELIVERY_UNCERTAIN' if installation_started else 'DELIVERY_PREPARE_FAILED') if create_only else 'LOCAL_IO'
     client.send('POST', endpoint + '/fail', body={'code':code})
 
 

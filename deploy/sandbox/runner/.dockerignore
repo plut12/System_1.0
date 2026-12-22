@@ -1,0 +1,14 @@
+**
+!requirements.lock
+!ledger_id.py
+!SHA256SUMS
+!wheels/
+!wheels/*.whl
+!app/
+!app/__init__.py
+!app/sandbox/
+!app/sandbox/runner.py
+!app/sandbox/container_io.py
+!app/sandbox/credentials.py
+!app/sandbox/csv_program.py
+!app/sandbox/contract.py

@@ -1,0 +1,60 @@
+{
+  "name": "research-equipment",
+  "version": "1.0.0",
+  "description": "在获准的文档扫描仪等通用科研设备资料中，按型号、版本和条件查阅规格，保留单位、表头和脚注。",
+  "agents": [
+    "./agents/research-equipment.md"
+  ],
+  "skills": [
+    "./skills/specification-check"
+  ],
+  "expertType": "agent",
+  "agentName": "research-equipment",
+  "displayName": {
+    "zh": "通用科研设备规格查阅专家",
+    "en": "Research Equipment Specification Specialist"
+  },
+  "profession": {
+    "zh": "通用科研设备规格查阅专家",
+    "en": "Research Equipment Specification Specialist"
+  },
+  "displayDescription": {
+    "zh": "在获准的文档扫描仪等通用科研设备资料中，按型号、版本和条件查阅规格，保留单位、表头和脚注。",
+    "en": "Look up specifications in supplied manuals for general research equipment such as document scanners, retaining model, edition, conditions, units and footnotes."
+  },
+  "categoryId": "专题资料研究",
+  "defaultInitPrompt": {
+    "zh": "请在这份文档扫描仪公开手册中查找指定型号的分辨率，注明原页、表头和适用条件。",
+    "en": "Find the specified document scanner resolution in this manual and include page, header and applicable conditions."
+  },
+  "plugin": "research-equipment",
+  "tags": [
+    "S04",
+    {
+      "zh": "科研设备",
+      "en": "Research equipment"
+    },
+    {
+      "zh": "规格查阅",
+      "en": "Specifications"
+    },
+    {
+      "zh": "手册核对",
+      "en": "Manual verification"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请在这份文档扫描仪公开手册中查找指定型号的分辨率，注明原页、表头和适用条件。",
+      "en": "Find the specified document scanner resolution in this manual and include page, header and applicable conditions."
+    },
+    {
+      "zh": "这两版手册的单面页数和双面图像数能直接比较吗？请保留原值和脚注。",
+      "en": "Can single-sided pages and duplex images be compared directly? Retain original values and footnotes."
+    },
+    {
+      "zh": "请按确切型号核对两张规格表，把版本冲突和缺失字段分开列出。",
+      "en": "Check both specification tables for the exact model, separating edition conflicts from missing fields."
+    }
+  ]
+}

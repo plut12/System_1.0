@@ -127,7 +127,8 @@ def manuscript_excerpts(db, ctx, snapshot, file_ids, brief):
     return sources
 
 
-def publish(db, run, snapshot, asset, key):
+def publish(db, run, snapshot, asset, key, *, sandbox_delivery=None):
     workspace = workspace_id(snapshot)
     if workspace:
-        return project_workspaces.publish_file(db, workspace, asset, run.conversation_id, run.id, key)
+        return project_workspaces.publish_file(db, workspace, asset, run.conversation_id, run.id, key,
+                                               sandbox_delivery=sandbox_delivery)

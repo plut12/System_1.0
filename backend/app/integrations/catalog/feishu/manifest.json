@@ -1,0 +1,13 @@
+{
+  "id": "feishu",
+  "name": "飞书",
+  "description": "查看日程、会议、待办和邮件标题，查找联系人，读取云盘目录、文档、知识库和电子表格。确认后可给自己发消息或向多维表格追加一行。",
+  "category": "办公协作",
+  "setup": "请管理员在接入管理中开放飞书，选择技能、快捷操作、成员和模型。飞书官方 CLI 模式提供 28 个技能，实际可用范围由组织和本人授权决定。",
+  "examples": [
+    {"action": "send_self", "draft": "帮我整理下最新一周AI资讯，通过飞书消息发送给我自己"},
+    {"action": "read_calendar", "draft": "查看我今天的飞书日历安排"},
+    {"action": "read_document", "draft": "读取飞书文档内容并生成摘要"},
+    {"action": "append_record", "draft": "在飞书多维表格中追加一行数据"}
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "name": "project-literature",
+  "version": "1.0.0",
+  "description": "在指定文献范围内做题录去重、版本归并和证据回查，按可比条件撰写综述及参考文献表。",
+  "agents": [
+    "./agents/project-literature.md"
+  ],
+  "skills": [
+    "./skills/literature-synthesis"
+  ],
+  "expertType": "agent",
+  "agentName": "project-literature",
+  "displayName": {
+    "zh": "文献调研与综述撰写专家",
+    "en": "Literature Review Specialist"
+  },
+  "profession": {
+    "zh": "文献调研与综述撰写专家",
+    "en": "Literature Review Specialist"
+  },
+  "displayDescription": {
+    "zh": "在指定文献范围内做题录去重、版本归并和证据回查，按可比条件撰写综述及参考文献表。",
+    "en": "Deduplicate records, track versions, trace claims and synthesize results within a specified corpus."
+  },
+  "categoryId": "科研项目",
+  "defaultInitPrompt": {
+    "zh": "请把给定文献按研究问题整理成证据矩阵，区分摘要、全文和二手转引。",
+    "en": "Build an evidence matrix from these papers and distinguish abstracts, full texts and indirect citations."
+  },
+  "plugin": "project-literature",
+  "tags": [
+    "R02",
+    {
+      "zh": "文献综述",
+      "en": "Literature synthesis"
+    },
+    {
+      "zh": "引文回查",
+      "en": "Citation tracing"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请把给定文献按研究问题整理成证据矩阵，区分摘要、全文和二手转引。",
+      "en": "Build an evidence matrix from these papers and distinguish abstracts, full texts and indirect citations."
+    },
+    {
+      "zh": "合并同一研究的不同版本，解释哪些实验可以直接比较，再写一段综述。",
+      "en": "Link versions of the same study, identify comparable experiments and draft a synthesis."
+    }
+  ]
+}

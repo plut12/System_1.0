@@ -1,0 +1,52 @@
+{
+  "name": "project-archive",
+  "version": "1.0.1",
+  "description": "按验收清单核对成果证明、确认版本和签章，生成材料目录、缺件影响表及补件复查记录。",
+  "agents": [
+    "./agents/project-archive.md"
+  ],
+  "skills": [
+    "./skills/archive-verification"
+  ],
+  "expertType": "agent",
+  "agentName": "project-archive",
+  "displayName": {
+    "zh": "结题验收与归档专家",
+    "en": "Project Closeout and Archiving Specialist"
+  },
+  "profession": {
+    "zh": "结题验收与归档专家",
+    "en": "Project Closeout and Archiving Specialist"
+  },
+  "displayDescription": {
+    "zh": "按验收清单核对成果证明、确认版本和签章，生成材料目录、缺件影响表及补件复查记录。",
+    "en": "Check required evidence, confirmed versions and signatures, then produce an archive index and remediation log."
+  },
+  "categoryId": "科研项目",
+  "defaultInitPrompt": {
+    "zh": "请依据验收要求逐项核对附件版本、签章和证明，给出缺件与受影响的结论。",
+    "en": "Check attachment versions, signatures and evidence against acceptance criteria, identifying gaps and affected conclusions."
+  },
+  "plugin": "project-archive",
+  "tags": [
+    "R11",
+    {
+      "zh": "结题验收",
+      "en": "Closeout"
+    },
+    {
+      "zh": "归档目录",
+      "en": "Archive index"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请依据验收要求逐项核对附件版本、签章和证明，给出缺件与受影响的结论。",
+      "en": "Check attachment versions, signatures and evidence against acceptance criteria, identifying gaps and affected conclusions."
+    },
+    {
+      "zh": "请沿用原问题号复查补件，生成归档目录和仍需人工验收的事项。",
+      "en": "Recheck replacements against the original issue IDs and prepare an archive index with pending decisions."
+    }
+  ]
+}

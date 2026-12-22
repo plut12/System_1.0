@@ -15,6 +15,8 @@ class ToolDefinition(BaseModel):
     available: bool
     direct_available: bool = False
     direct_supported: bool = False
+    sandbox_allow_projects: bool = False
+    sandbox_allow_devices: bool = False
     unavailable_reason: str | None = None
     invocation_mode: Literal['agent', 'planner'] = 'agent'
     agent_key: str = 'manuscript'

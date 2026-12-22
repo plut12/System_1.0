@@ -1,0 +1,165 @@
+{
+  "name": "project-midterm-team",
+  "version": "1.0.2",
+  "description": "按确认基线、开题方案、阶段记录和截止日核对中期进度，汇总指标差距、变更状态和整改依据。",
+  "expertType": "team",
+  "agentName": "project-midterm-team-lead",
+  "teamInfo": {
+    "leadAgent": "project-midterm-team-lead",
+    "memberAgents": [
+      "project-mandate",
+      "project-opening",
+      "project-docs",
+      "project-analysis",
+      "project-progress",
+      "project-evidence-audit"
+    ]
+  },
+  "members": [
+    {
+      "id": "project-midterm-team-lead",
+      "name": {
+        "zh": "中期检查负责人",
+        "en": "Interim Review Lead"
+      },
+      "profession": {
+        "zh": "实施与中期检查负责人",
+        "en": "Implementation and Interim Review Coordinator"
+      },
+      "role": "lead"
+    },
+    {
+      "id": "project-mandate",
+      "name": {
+        "zh": "任务书撰写专家",
+        "en": "Project Mandate"
+      },
+      "profession": {
+        "zh": "任务书撰写专家",
+        "en": "Project Mandate"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-opening",
+      "name": {
+        "zh": "开题报告撰写专家",
+        "en": "Research Plan"
+      },
+      "profession": {
+        "zh": "开题报告撰写专家",
+        "en": "Research Plan"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-docs",
+      "name": {
+        "zh": "项目文档撰写专家",
+        "en": "Project Documentation"
+      },
+      "profession": {
+        "zh": "项目文档撰写专家",
+        "en": "Project Documentation"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-analysis",
+      "name": {
+        "zh": "实验设计与数据分析专家",
+        "en": "Study Design and Data Analysis"
+      },
+      "profession": {
+        "zh": "实验设计与数据分析专家",
+        "en": "Study Design and Data Analysis"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-progress",
+      "name": {
+        "zh": "进度跟踪与中期报告专家",
+        "en": "Progress and Interim Reporting"
+      },
+      "profession": {
+        "zh": "进度跟踪与中期报告专家",
+        "en": "Progress and Interim Reporting"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-evidence-audit",
+      "name": {
+        "zh": "证据审校与一致性检查专家",
+        "en": "Evidence and Consistency Review"
+      },
+      "profession": {
+        "zh": "证据审校与一致性检查专家",
+        "en": "Evidence and Consistency Review"
+      },
+      "role": "member"
+    }
+  ],
+  "displayName": {
+    "zh": "实施与中期检查团",
+    "en": "Implementation and Interim Review Team"
+  },
+  "profession": {
+    "zh": "实施与中期检查团",
+    "en": "Implementation and Interim Review Team"
+  },
+  "displayDescription": {
+    "zh": "按确认基线、开题方案、阶段记录和截止日核对中期进度，汇总指标差距、变更状态和整改依据。",
+    "en": "Compare interim records with the effective baseline and study plan at the reporting cutoff."
+  },
+  "categoryId": "科研协作",
+  "tags": [
+    "T02",
+    {
+      "zh": "中期报告",
+      "en": "Interim report"
+    },
+    {
+      "zh": "进度核对",
+      "en": "Progress tracking"
+    },
+    {
+      "zh": "变更审查",
+      "en": "Change review"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "按任务书、阶段记录和核定汇总表起草中期报告，分开本期、累计和期后成果。",
+      "en": "Prepare an interim report separating current, cumulative and post-cutoff results."
+    },
+    {
+      "zh": "将会议中的变更建议与已批准事项分别列出，说明哪些指标仍按原值执行。",
+      "en": "Separate proposed changes from approved amendments and identify unaffected targets."
+    },
+    {
+      "zh": "核对里程碑和补证清单。没有权重依据时只列单项进度。",
+      "en": "Review milestones and evidence gaps without assuming project-wide weights."
+    }
+  ],
+  "defaultInitPrompt": {
+    "zh": "按任务书、阶段记录和核定汇总表起草中期报告，分开本期、累计和期后成果。",
+    "en": "Prepare an interim report separating current, cumulative and post-cutoff results."
+  },
+  "agents": [
+    "./agents/project-midterm-team-lead.md",
+    "./agents/project-mandate.md",
+    "./agents/project-opening.md",
+    "./agents/project-docs.md",
+    "./agents/project-analysis.md",
+    "./agents/project-progress.md",
+    "./agents/project-evidence-audit.md"
+  ],
+  "skills": [
+    "./skills/midterm-review"
+  ],
+  "haigong": {
+    "teamExecution": "parallel"
+  }
+}

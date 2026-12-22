@@ -55,7 +55,7 @@ def status(db, space, writable):
     if binding and (binding.status == 'connected' or binding.expires_at > now()):
         jobs = write_jobs(binding).subquery()
         counts = dict(db.execute(select(jobs.c.status, func.count()).group_by(jobs.c.status)).all())
-        data = {k: getattr(binding, k) for k in ('id', 'status', 'device_name', 'root_name', 'last_seen_at', 'last_sync_at')}
+        data = {k: getattr(binding, k) for k in ('id', 'status', 'device_name', 'root_name', 'last_seen_at', 'last_sync_at', 'create_only')}
         data.update(online=bool(binding.last_seen_at and binding.last_seen_at >= now() - timedelta(seconds=60)),
                     pending_writes=counts.get('pending', 0), conflicts=counts.get('conflict', 0))
     return {'binding': data, 'writable': writable and not space.archived_at}
@@ -113,11 +113,12 @@ def authenticated_binding(db, token, *, pairing=False):
     return binding
 
 
-def pair(db, body):
+def pair(db, body, *, create_only=False):
     b = authenticated_binding(db, body.pairing_code, pairing=True)
     token = secrets.token_urlsafe(40)
     b.status, b.token_digest, b.pair_digest = 'connected', digest(token), None
     b.device_id, b.root_id = body.device_id, body.root_id
+    b.create_only = create_only
     b.device_name, b.root_name = ws.segment(body.device_name), ws.segment(body.root_name)
     b.last_seen_at = now()
     return {'binding_id': b.id, 'token': token, **options()}
@@ -148,6 +149,7 @@ def apply_manifest(db, binding, items):
             ConnectorBinding, ConnectorBinding.id == ConnectorJob.binding_id).join(FileAsset, FileAsset.id == ConnectorJob.file_id)
         .where(ConnectorJob.org_id == binding.org_id, ConnectorJob.owner_id == binding.owner_id,
                ConnectorJob.kind == 'write', ConnectorJob.status.in_(['pending','synced','conflict']),
+               or_(ConnectorJob.delivery_mode != 'create_only', ConnectorJob.actual_path.is_not(None)),
                or_(ConnectorJob.binding_id == binding.id, FileAsset.knowledge_dependencies != [])))
     delivered, protected_paths, protected_digests = set(), set(), set()
     for device, root, actual, intended, sha, restricted in known:

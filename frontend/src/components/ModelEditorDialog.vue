@@ -14,6 +14,15 @@ const empty = () => ({ name: '', model_type: props.initialType, provider: 'ollam
   model_name: '', base_url: 'http://localhost:11434', api_key: '', clear_api_key: false,
   temperature: 0.3 as number | null, max_tokens: 4096 as number | null, context_window_tokens: 32768 as number | null, is_enabled: true, is_default: false })
 const form = ref(empty())
+const renewFeishu = ref(false)
+const feishuRenewal = computed(() => {
+  const previous = props.model, next = form.value
+  if (!previous?.feishu_renewal || !next.api_key.trim() || !next.is_enabled
+      || next.provider !== previous.provider || next.model_type !== previous.model_type
+      || next.base_url.trim() !== previous.base_url || next.model_name.trim() !== previous.model_name) return
+  return previous.feishu_renewal
+})
+watch([feishuRenewal, () => form.value.api_key, () => props.show], () => { renewFeishu.value = false })
 // 从上下文容量扣除最大输出，求可用输入预算。
 const inputBudget = computed(() => form.value.context_window_tokens == null || form.value.max_tokens == null
   ? null : form.value.context_window_tokens - form.value.max_tokens - 1024)
@@ -58,17 +67,19 @@ async function save() {
   if (showGeneration.value && current.max_tokens === null) { toast.warning('请填写最大输出'); return }
   if (budgetError.value) { toast.warning(budgetError.value); return }
   saving.value = true
+  const renewal = renewFeishu.value ? feishuRenewal.value?.revision : undefined
   try {
     const model = await api<ModelConfig>(`/model-configs${props.model ? '/' + props.model.id : ''}`, {
       method: props.model ? 'PATCH' : 'POST',
       body: JSON.stringify({ ...current, api_key: current.api_key || null,
+        ...(renewal ? { reapprove_feishu_revision: renewal } : {}),
         temperature: chat ? current.temperature : undefined,
         max_tokens: showGeneration.value ? current.max_tokens : undefined,
         context_window_tokens: chat ? current.context_window_tokens : undefined }),
     })
     form.value.api_key = ''
     emit('saved', model); emit('update:show', false)
-    toast.success('模型配置已保存')
+    toast.success(renewal ? '模型配置已保存，飞书已重新核准此模型' : '模型配置已保存')
   } catch (e) { toast.error((e as Error).message) }
   finally { saving.value = false }
 }
@@ -87,6 +98,17 @@ async function save() {
       <NFormItem label="模型名称" required><NInput v-model:value="form.model_name" :disabled="saving" :maxlength="128" :placeholder="form.provider === 'ollama' ? '如 qwen3:8b / bge-m3:latest' : '填写服务实际提供的模型标识'" :input-props="{ 'aria-label': '模型名称', autocomplete: 'off' }" /></NFormItem>
       <NFormItem label="Base URL" required><div class="model-form-field"><NInput v-model:value="form.base_url" :disabled="saving" :maxlength="2048" :placeholder="form.provider === 'ollama' ? 'http://localhost:11434' : 'https://your-service.example/v1'" :input-props="{ 'aria-label': 'Base URL', autocomplete: 'off' }" /><p class="model-field-hint">{{ form.provider === 'ollama' ? '填写后端可访问的 Ollama 地址；本机服务通常为 http://localhost:11434。' : '使用兼容 API 的服务根地址，例如 https://your-service.example/v1。' }}</p></div></NFormItem>
       <NFormItem label="API Key"><div class="model-form-field"><NInput v-model:value="form.api_key" type="password" show-password-on="click" :disabled="saving || form.clear_api_key" :maxlength="8192" :placeholder="model?.has_api_key ? '已保存，留空保留；输入新值替换' : form.provider === 'ollama' ? '本地免鉴权服务可留空' : '填写服务商提供的 API Key（免鉴权服务可留空）'" :input-props="{ 'aria-label': 'API Key', autocomplete: 'new-password' }" /><div class="model-key-state"><span><KeyRound :size="13" />{{ model?.has_api_key ? '密钥已配置，不会回显' : '密钥加密保存' }}</span><NCheckbox v-if="model?.has_api_key" v-model:checked="form.clear_api_key" :disabled="saving">清除已保存密钥</NCheckbox></div></div></NFormItem>
+      <NFormItem v-if="model?.feishu_renewal && (form.api_key.trim() || form.clear_api_key)" label="飞书授权">
+        <div class="model-form-field">
+          <NCheckbox v-if="feishuRenewal" v-model:checked="renewFeishu" :disabled="saving">
+            同时重新核准飞书使用此模型，保留现有连接
+          </NCheckbox>
+          <p v-if="feishuRenewal" class="model-field-hint">
+            {{ feishuRenewal.members ? '原有 ' + feishuRenewal.members + ' 名成员' : '全组织有权限的成员' }}沿用原有 {{ feishuRenewal.actions }} 项动作及技能。模型和服务地址保持不变。
+          </p>
+          <p v-if="!renewFeishu" class="model-field-hint">保存后，飞书需在「接入管理」重新核准此模型才能继续使用。</p>
+        </div>
+      </NFormItem>
       <NFormItem v-if="form.model_type === 'chat'" label="Temperature"><div class="model-temperature"><NSlider v-model:value="sliderTemperature" :min="0" :max="2" :step="0.1" :disabled="saving" aria-label="Temperature 滑块" /><NInputNumber v-model:value="form.temperature" :min="0" :max="2" :step="0.1" :precision="1" :disabled="saving" :input-props="{ 'aria-label': 'Temperature' }" /></div></NFormItem>
       <NFormItem v-if="showGeneration" label="最大输出"><NInputNumber v-model:value="form.max_tokens" :min="1" :max="131072" :step="256" :precision="0" :disabled="saving" :input-props="{ 'aria-label': '最大输出' }" /></NFormItem>
       <NFormItem v-if="form.model_type === 'chat'" label="上下文容量"><div class="model-form-field"><NInputNumber v-model:value="form.context_window_tokens" :min="1024" :max="1048576" :step="1024" :precision="0" :disabled="saving" :input-props="{ 'aria-label': '上下文容量' }" /><p class="model-field-hint">保存后用于输入预算，Ollama 调用按此值请求上下文窗口。请填写模型与部署资源实际支持的容量。</p></div></NFormItem>

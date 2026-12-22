@@ -15,6 +15,7 @@ from app.services import definition_catalog as definitions
 CHANGED = '专家发布版本已变化，请重新选择'
 REVOKED = '此专家发布版本已撤回，请选择可用版本'
 DEFAULT_TOOLS = {'read_file', 'list_files', 'record_material_note', 'save_markdown', 'load_skill', 'read_package_resource'}
+MEMBER_METHOD_LIMIT = 24000
 
 
 def digest(payload: dict) -> str:
@@ -26,6 +27,29 @@ def lock_agent(db, org_id: UUID, agent_id: UUID, *, shared=False) -> None:
     function = 'pg_advisory_xact_lock_shared' if shared else 'pg_advisory_xact_lock'
     db.execute(text(f'SELECT {function}(hashtextextended(:key, 0))'),
                {'key': f'expert-release:{org_id}:{agent_id}'})
+
+
+def publish_block_reason(db, row: Agent) -> str | None:
+    """目录按最后一次发布判断归属，切换默认版本后也需保护当前内置版本。"""
+    versions = select(ExpertRelease.id, ExpertRelease.snapshot['_catalog_folder']['bundle'].as_string()).where(
+        ExpertRelease.org_id == row.org_id, ExpertRelease.agent_id == row.id)
+    latest = db.execute(versions.order_by(ExpertRelease.release_no.desc()).limit(1)).first()
+    if not latest:
+        return None
+    latest_id, group = latest
+    if not group and row.published_release_id and row.published_release_id != latest_id:
+        current = db.execute(versions.where(ExpertRelease.id == row.published_release_id)).first()
+        group = current[1] if current else None
+    if group:
+        from app.modules.agents.bundled_experts import GROUPS
+        return f'此专家由内置专家包管理。请在「目录同步」中选择「{GROUPS.get(group, group)}」发布新版，以保留任务表单和工具范围。'
+    return None
+
+
+def require_manual_release(db, row: Agent) -> None:
+    """手工发布或导入修订包前检查，避免覆盖内置来源和已绑定的包。"""
+    if reason := publish_block_reason(db, row):
+        fail(409, 'EXPERT_BUNDLE_MANAGED', reason)
 
 
 def summary(row: ExpertRelease) -> dict:
@@ -64,8 +88,23 @@ def member_options(db, agent: Agent) -> list[dict]:
     return [summary(row) for row in rows if row.snapshot['card']['expert_type'] == 'agent']
 
 
+def _member_method(db, org_id, saved):
+    from app.modules.skills.folder_release import member_text
+    from app.services.skill_releases import resource
+
+    text = saved['instructions']
+    if saved.get('release_id') and saved.get('package_sha256') and saved.get('resource_index'):
+        try:
+            text = member_text(text, saved['resource_index'],
+                               lambda entry: resource(db, org_id, saved, entry['path'])['content'])
+        except ModelCallError:
+            fail(409, 'EXPERT_TEAM_METHOD_INVALID', '成员技能资料已不可用，请核对技能发布版本')
+    return {'name': saved['name'], 'instructions': text}
+
+
 def draft(db, agent: Agent, expected_version: int, tool_keys: list[str] | None, *,
-          member_release_ids: list[UUID] | None = None, team_execution='sequential', lock=False) -> dict:
+          member_release_ids: list[UUID] | None = None, team_execution='sequential', lock=False,
+          folder_source: dict | None = None, research_guide: dict | None = None) -> dict:
     from app.modules.agents.loop_tools import TOOL_PERMISSIONS
     if agent.version != expected_version:
         fail(409, 'DEFINITION_CHANGED', '专家定义已修改，请重新预览')
@@ -98,6 +137,13 @@ def draft(db, agent: Agent, expected_version: int, tool_keys: list[str] | None, 
             role = {key: frozen[key] for key in ('id', 'key', 'name', 'version', 'executor_key', 'executor_version', 'instructions')}
             role['skills'] = [{key: item[key] for key in ('id', 'required_permissions', 'release_id', 'sha256')
                               if key in item} for item in frozen['skills']]
+            # 受委派的成员没有工具回合。只携带目录版的纯文本规程，权限和撤回仍由上面的引用校验。
+            if folder_source and frozen['skills']:
+                methods = [_member_method(db, agent.org_id, item) for item in frozen['skills']]
+                if (not release.snapshot.get('_catalog_folder')
+                        or sum(len(item['instructions']) for item in methods) > MEMBER_METHOD_LIMIT):
+                    fail(422, 'EXPERT_TEAM_METHOD_INVALID', '请核对成员的目录来源和技能正文长度')
+                role['folder_methods'] = methods
             role['expert_release'] = summary(release)
             role['package'] = {key: frozen['package'][key] for key in ('id', 'sha256') if key in frozen['package']}
             native_members.append(role)
@@ -112,8 +158,21 @@ def draft(db, agent: Agent, expected_version: int, tool_keys: list[str] | None, 
     if not agent.package_id and not any(s.get('package_id') or s.get('resource_index') for s in profile['skills']):
         defaults -= {'read_package_resource'}
     keys = set(tool_keys) if tool_keys is not None else defaults
-    if keys - TOOL_PERMISSIONS.keys() or 'delegate_team' in keys:
+    extra = keys - TOOL_PERMISSIONS.keys()
+    if extra:
+        from app.services.integration_access import expert_options
+        if members or profile['package'].get('expert_type') == 'team' or extra - expert_options(db, agent.org_id).keys():
+            fail(422, 'EXPERT_TOOL_UNKNOWN', '外部资料仅供已开放该动作的单个专家使用，请检查发布范围')
+    if 'delegate_team' in keys or ('research_rate' in keys and not (
+            folder_source and folder_source.get('bundle') == 'research' and agent.key == 'project-analysis'
+            and research_guide and research_guide['code'] == 'R07' and agent.package_id)):
         fail(422, 'EXPERT_TOOL_UNKNOWN', '选择的工具不在通用专家执行器的注册表中')
+    from app.modules.agents.project_checks import MANAGED_TOOLS
+    for name in keys & MANAGED_TOOLS.keys():
+        bundle, key, code = MANAGED_TOOLS[name]
+        if not (folder_source and folder_source.get('bundle') == bundle and agent.key == key and agent.package_id
+                and research_guide and research_guide['code'] == code):
+            fail(422, 'EXPERT_TOOL_UNKNOWN', '项目核对工具仅供对应的内置专家发布')
     profile['tool_keys'] = sorted(keys)
     card = {**definitions.public_card(agent),
             'expert_type': 'team' if members or profile['package'].get('expert_type') == 'team' else 'agent',
@@ -121,13 +180,20 @@ def draft(db, agent: Agent, expected_version: int, tool_keys: list[str] | None, 
     card['team_execution'] = team_execution
     card['members'] = [{'key': member['key'], 'name': member['name']}
                        for member in members]
-    return jsonable_encoder({'schema_version': 1, 'card': card, 'profile': profile,
-                             'member_release_ids': member_release_ids or []})
+    if research_guide:
+        # 仅由科研模板服务传入。表单随本次版本冻结，同名手工专家不继承其任务约定。
+        card['research_guide'] = research_guide
+        profile['research_code'] = research_guide['code']
+    data = {'schema_version': 1, 'card': card, 'profile': profile, 'member_release_ids': member_release_ids or []}
+    if folder_source is not None:
+        data['_zip_folder' if folder_source.get('zip_binding') else '_catalog_folder'] = folder_source
+    return jsonable_encoder(data)
 
 
 def publish(db, agent: Agent, member_id: UUID, expected_version: int, tool_keys: list[str] | None,
             request_id: UUID, expected_digest: str, *, member_release_ids: list[UUID] | None = None,
-            team_execution='sequential') -> tuple[ExpertRelease, bool]:
+            team_execution='sequential', folder_source: dict | None = None,
+            research_guide: dict | None = None) -> tuple[ExpertRelease, bool]:
     existing = db.scalar(select(ExpertRelease).where(ExpertRelease.org_id == agent.org_id,
         ExpertRelease.agent_id == agent.id, ExpertRelease.request_id == request_id))
     if existing:
@@ -138,7 +204,8 @@ def publish(db, agent: Agent, member_id: UUID, expected_version: int, tool_keys:
             fail(409, 'EXPERT_RELEASE_REQUEST_CONFLICT', '发布请求号已用于其他内容')
         return existing, False
     snapshot = draft(db, agent, expected_version, tool_keys,
-                     member_release_ids=member_release_ids, team_execution=team_execution, lock=True)
+                     member_release_ids=member_release_ids, team_execution=team_execution, lock=True,
+                     folder_source=folder_source, research_guide=research_guide)
     checksum = digest(snapshot)
     if checksum != expected_digest:
         fail(409, 'EXPERT_RELEASE_PREVIEW_CHANGED', '专家内容或关联能力已变化，请重新预览')

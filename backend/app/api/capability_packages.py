@@ -13,6 +13,7 @@ from app.core.errors import fail
 from app.models.capability_packages import CapabilityPackage
 from app.modules.workbuddy.packages import MAX_ARCHIVE_BYTES
 from app.services import capability_packages as packages
+from app.services import zip_folders
 from app.services.audit import audit
 
 router = APIRouter(prefix='/admin/capability-packages', tags=['外部专家与技能包'])
@@ -35,8 +36,11 @@ async def preview(request: Request, db: DB, ctx: CTX, file: Annotated[UploadFile
                   expected_version: Annotated[int | None, Form(ge=1)] = None):
     packages.require_management(db, ctx, skill_only=not target_agent_id)
     content = await archive_bytes(file)
-    return await run_in_threadpool(packages.preview, db, ctx, content, file.filename or 'package.zip', namespace,
-                                   target_agent_id, expected_version, target_skill_id)
+    result = await run_in_threadpool(packages.preview, db, ctx, content, file.filename or 'package.zip', namespace,
+                                     target_agent_id, expected_version, target_skill_id)
+    if result['package']['kind'] != 'skill' and content.startswith(b'PK'):
+        result['local_directory'] = zip_folders.display(ctx.org_id, result['package']['namespace']) if not target_agent_id else ''
+    return result
 
 
 # 将归档和预览时确认的摘要交给导入服务，成功后记录审计。
@@ -53,6 +57,7 @@ async def import_package(request: Request, db: DB, ctx: CTX, file: Annotated[Upl
     content = await archive_bytes(file)
     result = await run_in_threadpool(packages.import_archive, db, ctx, content, file.filename or 'package.zip',
                                      namespace, expected_sha256, enable, target_agent_id, expected_version, target_skill_id, skill_draft)
+    await run_in_threadpool(zip_folders.imported, db, ctx.org_id, result, content)
     audit(db, ctx, request, 'capability.package.imported', 'capability_package', UUID(result['package']['id']),
           {'namespace': result['package']['namespace'], 'sha256': result['package']['sha256'], 'reused': result['reused'],
            'target_agent_id': result['target_agent_id'], 'target_skill_id': result.get('target_skill_id')})

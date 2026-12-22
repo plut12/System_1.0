@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { FilePenLine, UsersRound } from 'lucide-vue-next'
+import { agentIcon } from '../lib/agentIcons'
 import { fetchExpertAvatar, type AgentDefinition } from '../api/agents'
 import { currentAuthGeneration } from '../api/client'
 import { useAuth } from '../stores/auth'
@@ -31,9 +31,8 @@ watch(() => [props.agent.key, props.agent.release_id, props.agent.version, props
 
 <template>
   <span class="expert-avatar" aria-hidden="true">
-    <img v-if="picture" :src="picture" alt="" decoding="async" @error="picture = ''" />
-    <UsersRound v-else-if="agent.expert_type === 'team'" />
-    <FilePenLine v-else />
+    <img v-if="picture && (!agent.icon || agent.icon === 'file-pen')" :src="picture" alt="" decoding="async" @error="picture = ''" />
+    <component v-else :is="agentIcon(agent.icon, agent.expert_type === 'team')" />
   </span>
 </template>
 

@@ -2,24 +2,28 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { NButton, NInput, NPopover, NSpin, NTooltip } from 'naive-ui'
-import { ArrowLeft, ArrowUpRight, BookOpen, Bot, Check, ChevronRight, FolderOpen, Layers, ListChecks, Paperclip, Plus, Search, Settings2, Upload } from 'lucide-vue-next'
+import { ArrowLeft, ArrowUpRight, BookOpen, Bot, Check, ChevronRight, FolderOpen, Layers, ListChecks, Paperclip, Plug, Plus, Search, Settings2, Upload } from 'lucide-vue-next'
 import ComposerModeOptions from './ComposerModeOptions.vue'
 import { agentCatalog, type AgentDefinition } from '../api/agents'
 import type { ChatMode, ChatSkill } from '../api/conversation'
+import { matchesSkill, sameSkill, skillUnavailableReason, type TurnSelection } from '../api/turnCapabilities'
 import { useAuth } from '../stores/auth'
 
 const props = defineProps<{
   disabled: boolean; scopeKey: string; agent?: { name: string }; agentFiles?: boolean; agentSettingsLabel?: string; agentFilesUnavailableReason?: string
   suppressHint?: boolean; showAgentSettings?: boolean
   expertDraft?: boolean
+  connectionPicker?: boolean
   turnPicker?: boolean
+  codeTask?: boolean
   askFilesEnabled?: boolean
   mode?: ChatMode
-  skills: ChatSkill[]; selectedSkill?: ChatSkill | null; optionsLoading: boolean; optionsError: string
+  skills: ChatSkill[]; activeSkill?: TurnSelection; optionsLoading: boolean; optionsError: string
 }>()
 const emit = defineEmits<{
   upload: []; 'pick-files': []; 'agent-settings': []; 'agent-change': [key: string, releaseId: string | undefined, name: string]
   'skill-change': [id: string]; 'refresh-options': []; 'browse-agents': []; 'browse-skills': []; 'pick-knowledge': []
+  'connection-picker': []
   'turn-picker': []
   'mode-change': [mode: ChatMode]
 }>()
@@ -60,12 +64,17 @@ const categories = computed(() => [
     reason: expertContext.value ? '专家会话使用其关联技能' : '当前角色没有技能使用权限' },
   { key: 'knowledge' as const, label: '使用知识库', aria: '使用知识库', icon: BookOpen,
     disabled: expertContext.value || props.mode === 'plan' || !auth.can('rag:read'), reason: '知识库用于有读取权限的普通 Ask 对话' },
-])
+].filter(item => !props.codeTask || item.key === 'files'))
 const titles: Record<Panel, string> = { files: '添加文件', mode: '选择模式', agents: '选择专家', skills: '选择技能', knowledge: '使用知识库' }
 /** filteredAgents: 按专家名称、介绍和标签执行不区分大小写的本地搜索。 */
 const filteredAgents = computed(() => agents.value.filter(/** 按当前搜索文本匹配名称、说明或标签，输入与目标统一规范化后比较。 */ row => `${row.name} ${row.description} ${row.tags.join(' ')}`.toLocaleLowerCase().includes(agentSearch.value.trim().toLocaleLowerCase())))
-/** filteredSkills: 按技能名称、稳定键和用途说明筛选快捷选择项。 */
-const filteredSkills = computed(() => props.skills.filter(/** 按当前搜索文本匹配名称、说明或标签，输入与目标统一规范化后比较。 */ row => `${row.name} ${row.key} ${row.description}`.toLocaleLowerCase().includes(skillSearch.value.trim().toLocaleLowerCase())))
+const filteredSkills = computed(() => props.skills
+  .filter(skill => matchesSkill(skill, skillSearch.value))
+  .map(skill => ({
+    skill,
+    selected: sameSkill(props.activeSkill, skill),
+    reason: skillUnavailableReason(skill, auth.can('agents:use')),
+  })))
 
 /** 关闭根菜单和二级面板，可在 DOM 更新后把键盘焦点还给添加按钮。 */
 function close(focus = false) {
@@ -74,7 +83,7 @@ function close(focus = false) {
 }
 /** 菜单打开时优先处理 Esc，关闭浮层并恢复焦点，避免外层同时响应。 */
 function dismissOnEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape' && show.value) {
+  if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && show.value) {
     event.preventDefault(); event.stopPropagation(); close(true)
   }
 }
@@ -129,9 +138,21 @@ async function back() {
 }
 /** 处理分类方向键、进入和返回，进入面板时跳过不可见或禁用控件。 */
 function onKey(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return }
-  if (event.key === 'ArrowLeft' && panel.value) { event.preventDefault(); void back(); return }
   const target = event.target as HTMLElement
+  if (panel.value === 'skills' && target.matches('input, [role="option"]') && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    event.preventDefault()
+    const choices = [...menu.value!.querySelectorAll<HTMLElement>('.composer-add-results button:not(:disabled)')]
+    const index = choices.indexOf(target)
+    const next = event.key === 'ArrowDown' ? index + 1 : index < 0 ? choices.length - 1 : index - 1
+    const focusTarget = choices[next] ?? menu.value?.querySelector<HTMLInputElement>('.composer-add-panel input')
+    focusTarget?.focus()
+    return
+  }
+  // 搜索框内的左右方向键只移动光标。
+  if (target.matches('input')) return
+  if (event.key === 'ArrowLeft' && panel.value) { event.preventDefault(); void back(); return }
   if (!target.matches('.composer-add-category')) return
   const choices = [...menu.value!.querySelectorAll<HTMLButtonElement>('.composer-add-category:not(:disabled)')]
   const index = choices.indexOf(target as HTMLButtonElement)
@@ -182,7 +203,8 @@ defineExpose({ focus: () => trigger.value?.focus() })
     </template>
     <div v-if="show" ref="menu" class="composer-add-menu" :class="{ 'has-panel': panel }" @keydown="onKey">
       <div class="composer-add-menu-list" role="menu" aria-label="添加内容">
-        <button v-if="turnPicker" type="button" role="menuitem" class="composer-add-category" @click="close(); emit('turn-picker')"><Layers :size="17" />本条使用能力</button>
+        <button v-if="connectionPicker && !codeTask && auth.can('agents:use')" type="button" role="menuitem" class="composer-add-category" @click="close(); emit('connection-picker')"><Plug :size="17" />使用连接器</button>
+        <button v-if="turnPicker && !codeTask" type="button" role="menuitem" class="composer-add-category" @click="close(); emit('turn-picker')"><Layers :size="17" />本条使用能力</button>
         <button v-for="item in categories" :key="item.key" type="button" role="menuitem" class="composer-add-category" :class="{ active: panel === item.key }" :data-panel="item.key" :aria-label="item.aria" aria-haspopup="dialog" :aria-expanded="panel === item.key" :disabled="item.disabled" :title="item.disabled ? item.reason : undefined" @mouseenter="hoverPanel(item.key)" @focus="focusCategory(item.key)" @click="activate(item.key)"><component :is="item.icon" :size="17" /><span class="composer-category-copy">{{ item.label }}<small v-if="item.disabled">{{ item.reason }}</small></span><component :is="item.key === 'knowledge' ? ArrowUpRight : ChevronRight" :size="14" /></button>
         <button v-if="agent && showAgentSettings" type="button" role="menuitem" class="composer-add-category composer-add-settings" @click="action('agent-settings')"><Settings2 :size="17" /><span>{{ agentSettingsLabel || '写作设置' }}</span></button>
       </div>
@@ -191,7 +213,8 @@ defineExpose({ focus: () => trigger.value?.focus() })
         <template v-if="panel === 'files'">
           <button type="button" class="composer-add-action" aria-label="从电脑上传" :disabled="!auth.can('files:write')" @click="action('upload')"><Upload :size="17" /><span>从电脑上传<small>选择本地文件</small></span></button>
           <button type="button" class="composer-add-action" aria-label="从文件空间选择" :disabled="!auth.can('files:read')" @click="action('pick-files')"><FolderOpen :size="17" /><span>从文件空间选择<small>使用已经上传的文件</small></span></button>
-          <p class="composer-add-note">每条消息最多 10 个文件，单个不超过 20 MiB。<strong v-if="!expertContext && mode === 'plan'">规划可读取所选个人文件，也可以仅保存到会话。</strong><strong v-else-if="!expertContext && askFilesEnabled">普通问答可根据所选文件回答，也可以仅保存到会话。</strong></p>
+          <p v-if="codeTask" class="composer-add-note">沙箱编程支持 CSV、XLSX、TXT 和 MD。最多 10 个个人文件，单份不超过 20 MiB，合计不超过 50 MiB。</p>
+          <p v-else class="composer-add-note">每条消息最多 10 个文件，单个不超过 20 MiB。<strong v-if="!expertContext && mode === 'plan'">规划可读取所选个人文件，也可以仅保存到会话。</strong><strong v-else-if="!expertContext && askFilesEnabled">普通问答可根据所选文件回答，也可以仅保存到会话。</strong></p>
         </template>
         <ComposerModeOptions v-else-if="panel === 'mode'" :mode="mode" @select="chooseMode" />
         <template v-else-if="panel === 'agents'">
@@ -208,7 +231,15 @@ defineExpose({ focus: () => trigger.value?.focus() })
           <NInput v-model:value="skillSearch" clearable placeholder="搜索技能名称或用途" :input-props="{ 'aria-label': '搜索对话技能' }"><template #prefix><Search :size="14" /></template></NInput>
           <p v-if="optionsError" class="composer-add-error" role="alert">{{ optionsError }}<NButton text size="tiny" @click="emit('refresh-options')">重试</NButton></p>
           <NSpin :show="optionsLoading"><div class="composer-add-results" role="listbox" aria-label="可用技能">
-            <button v-for="item in filteredSkills" :key="item.id" type="button" role="option" :aria-selected="selectedSkill?.id === item.id" :disabled="!item.chat_available" :title="item.chat_unavailable_reason || item.description" @click="chooseSkill(item.id)"><Layers :size="18" /><span><strong>{{ item.name }}<em>{{ item.release_no ? '发布 v' + item.release_no : 'v' + item.version }}</em></strong><small>{{ item.chat_available ? item.description : item.chat_unavailable_reason }}</small></span><Check v-if="selectedSkill?.id === item.id" :size="15" /></button>
+            <button v-for="{ skill, selected, reason } in filteredSkills" :key="skill.id" type="button" role="option"
+              :aria-selected="selected" :disabled="!!reason" :title="reason || skill.description" @click="chooseSkill(skill.id)">
+              <Layers :size="18" />
+              <span>
+                <strong>{{ skill.name }}<em>{{ skill.release_no ? '发布 v' + skill.release_no : 'v' + skill.version }}</em></strong>
+                <small>{{ reason || skill.description }}</small>
+              </span>
+              <Check v-if="selected" :size="15" />
+            </button>
             <p v-if="!filteredSkills.length && !optionsLoading && !optionsError" class="composer-add-empty">{{ skillSearch ? '没有找到匹配的技能。' : '当前暂无可用技能，请联系管理员检查启用状态与权限。' }}</p>
           </div></NSpin>
           <button type="button" class="composer-add-directory" @click="action('browse-skills')">浏览全部技能<ArrowUpRight :size="14" /></button>

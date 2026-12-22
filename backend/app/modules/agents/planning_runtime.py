@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from app.integrations.models import ModelCallError
+from app.modules.agents import idea_mining
 from app.modules.agents.harness import schema_messages
 from app.services.context_builder import estimate, input_budget
 from app.services.conversation_memory import completed_history
@@ -48,7 +49,8 @@ def _schema(value: Any) -> Any:
 
 
 # 将单个动作的结果压缩为有限的观察数据，供协调器重建近期执行上下文。
-def _observation(item: dict[str, Any]) -> dict[str, Any] | None:
+def _observation(item: dict[str, Any], *, research_ids: frozenset[str] = frozenset(),
+                 team_package: bool = False) -> dict[str, Any] | None:
     if 'user_response' in item:
         return None  # 用户补充的澄清信息单独持久保存，构造上下文时必须保留。
     value = {key: item[key] for key in ('id', 'kind', 'name', 'rejected_action', 'message', 'action') if key in item}
@@ -59,7 +61,11 @@ def _observation(item: dict[str, Any]) -> dict[str, Any] | None:
         except ValueError:
             result = {'excerpt': result[:1000], 'excerpt_only': True}
     if isinstance(result, dict):
-        if item.get('name') == 'delegate_team' and 'members' in result:
+        if item.get('name') in {'github_list_open_prs', 'github_get_pr_summary', 'lark_cli', 'lark_reference'}:
+            value['result'] = result
+        elif item.get('name') in {'research_rate', 'project_budget', 'project_field_check'}:
+            value['result'] = result
+        elif item.get('name') == 'delegate_team' and 'members' in result:
             value['result'] = result
         elif item.get('name') == 'web_search':
             value['result'] = {key: result[key] for key in ('source', 'query', 'query_version', 'context_items_omitted', 'note', 'error', 'code') if key in result}
@@ -74,6 +80,20 @@ def _observation(item: dict[str, Any]) -> dict[str, Any] | None:
                 if isinstance(result.get(key), str):
                     value['result'][key] = result[key][:1000]
                     value['result']['excerpt_only'] = True
+            if (team_package and item.get('name') == 'read_package_resource'
+                    and str(result.get('path')).endswith('/references/workflows.json')
+                    and isinstance(result.get('content'), str)):
+                value['result']['content'] = result['content'][:6000]
+                value['result']['excerpt_only'] = len(result['content']) > 6000
+            if (research_ids and item.get('name') == 'read_file' and result.get('file_id') in research_ids
+                    and type(result.get('offset')) is int and value['result'].get('content')):
+                # 工具读取区间可能比本次协调器实际看到的摘录长。
+                start = result['offset']
+                end = start + len(value['result']['content'])
+                value['result']['visible_range'] = [start, end]
+                if item.get('id'):
+                    value['result']['source_action_id'] = item['id']
+                value['result']['excerpt_only'] = start != 0 or end != result.get('total_characters')
         value['result'] = json.dumps(value['result'], ensure_ascii=False)
     return value
 
@@ -111,15 +131,61 @@ def _tool_index(tool: dict[str, Any]) -> dict[str, Any]:
             for name, definition in parameters.get('properties', {}).items()}}}
 
 
+def compact_feishu(request, observations):
+    """Keep actual CLI evidence ahead of reloadable skill instructions."""
+    cli = request.get('connector') or {}
+    if cli.get('service') != 'feishu':
+        return False
+    if cli.pop('skill_guides', None):
+        return True
+    if cli.pop('shared', None):
+        cli['shared_reference'] = 'lark-shared/SKILL.md'
+        return True
+    for field in ('manual', 'meeting'):
+        doc = cli.get(field)
+        if doc and len(doc['content']) > 1200:
+            doc['content'] = doc['content'][:1200]
+            doc['next_offset'] = 1200
+            return True
+    if any('description' in item for item in cli.get('available_skills', [])):
+        for item in cli['available_skills']:
+            item.pop('description', None)
+        return True
+    for item in observations:
+        if item.get('name') not in {'lark_cli', 'lark_reference'} or not isinstance(item.get('result'), str):
+            continue
+        try:
+            data = json.loads(item['result'])
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get('content'), str) and len(data['content']) > 1200:
+            data.update(content=data['content'][:1200], truncated=True)
+            if item['name'] == 'lark_reference':
+                data['next_offset'] = data['offset'] + 1200
+            item['result'] = json.dumps(data, ensure_ascii=False)
+            return True
+    return False
+
+
 def coordinator_context(snapshot: dict[str, Any], instruction: str, schema: Any) -> list[dict[str, str]]:
     """完整保留任务要求，只移除可重建的副本，审计记录仍须保存。"""
     state = snapshot['state']
     runtime = refresh_runtime(copy.deepcopy(state))
     originals = state.get('observations', [])
-    observations = [value for item in originals[-6:] if (value := _observation(item)) is not None]
+    coverage = snapshot.get('research_coverage')
+    research_ids = frozenset(entry['file_id'] for entry in coverage['files']) if coverage else frozenset()
+    team_package = (snapshot.get('request', {}).get('_expert') or {}).get('research_code') in {'T01', 'T02', 'T03'}
+    observations = [value for item in originals[-6:] if (value := _observation(
+        item, research_ids=research_ids, team_package=team_package)) is not None]
     all_evidence = snapshot.get('evidence', [])
-    evidence = [{key: entry.get(key) for key in ('action_id', 'source', 'title', 'url', 'published')}
-                for entry in all_evidence[:4]]
+    feishu = (snapshot['request'].get('connector') or {}).get('service') == 'feishu'
+    # 飞书消息直接从协调器生成。提供有界摘要，避免只凭标题编写资讯。
+    fields = ('action_id', 'source', 'title', 'url', 'published') + (('summary',) if feishu else ())
+    mining = not feishu and idea_mining.enabled(snapshot.get('expert'))
+    if mining:
+        evidence = idea_mining.literature(all_evidence, cited=(snapshot.get('working_draft') or {}).get('content', ''))
+    else:
+        evidence = [{key: entry.get(key) for key in fields} for entry in all_evidence[:8 if feishu else 4]]
     source_actions = writing_source_action_ids(snapshot)
     from app.modules.agents.coordinator_capabilities import document_delivery, project_tools
     _, hidden = project_tools(snapshot)
@@ -151,13 +217,20 @@ def coordinator_context(snapshot: dict[str, Any], instruction: str, schema: Any)
         'available_tools': [_tool_index(tool) if getattr(schema, 'typed_tools', False)
             else {**tool, 'parameters': _schema(tool.get('parameters', {}))} for tool in snapshot['tools']
             if getattr(schema, 'allowed_tool_names', None) is None or tool['name'] in schema.allowed_tool_names],
-        'available_agents': [{key: item[key] for key in ('key', 'name', 'description') if key in item}
+        'available_agents': [{key: item[key] for key in ('key', 'name', 'description', 'source_name') if key in item}
                              for item in snapshot['agents'] if getattr(schema, 'allowed_agent_keys', None) is None
                              or item['key'] in schema.allowed_agent_keys],
         'discoverable_tools': [{'name': tool['name'], 'description': _tool_description(tool, 70)} for tool in hidden],
-        'available_skills': [{key: item[key] for key in ('key', 'name', 'description', 'release_id', 'release_no')
+        'available_skills': [{key: item[key] for key in ('key', 'name', 'description', 'source_name', 'release_id', 'release_no')
                               if key in item} for item in snapshot['skills'][:12]],
         'loaded_skill_methods': copy.deepcopy(snapshot.get('loaded_skill_methods', []))}
+    if coverage:
+        payload['research_coverage'] = coverage
+        # save_markdown 仅有工作稿，不能沿用分章组稿的交付指针。
+        if draft.get('file') and not payload['document_delivery'] and 'content' in draft:
+            payload['document_delivery'] = {'needs_assembly': False, 'candidate_file_id': draft['file']['id'],
+                                            'latest_action_id': draft['action_id']}
+            payload['closing_save_used'] = bool(state.get('closing') and state.get('closing_saves'))
     if snapshot.get('expert'):
         from app.modules.workbuddy.runtime import package_summary
         payload['package'] = package_summary(snapshot['expert'])
@@ -170,6 +243,10 @@ def coordinator_context(snapshot: dict[str, Any], instruction: str, schema: Any)
     omitted_sources = max(0, payload['evidence_count'] - len(evidence))
     omitted_observations = max(0, sum('user_response' not in item for item in originals) - len(observations))
     compacted = request['history'] != (snapshot['request'].get('history') or [])
+    # load_skill 可再次点选角色已预载的同一规程。小窗口内保留系统消息中的全文与动作记录。
+    preloaded = [method for method in payload['loaded_skill_methods']
+                 if coverage and payload.get('package', {}).get('name') and not method.get('required')
+                 and method.get('instructions') and method['instructions'] in instruction]
     while True:
         messages = [{'role': 'system', 'content': instruction},
             {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}]
@@ -183,12 +260,24 @@ def coordinator_context(snapshot: dict[str, Any], instruction: str, schema: Any)
         if used <= budget - 1024:
             return messages
         compacted = True
+        if mining and idea_mining.shorten(evidence):
+            continue
         if request.get('history'):
             del request['history'][:2]
+        elif preloaded:
+            method = preloaded.pop()
+            method.pop('instructions')
+            method['preloaded'] = True
+        elif coverage and any('description' in item for item in payload['available_skills']):
+            # 多技能插件按原名匹配预载规程，调用仍使用租户内实际 key。先缩说明再移除条目。
+            for item in payload['available_skills']:
+                item.pop('description', None)
         elif payload['available_skills']:
             payload['available_skills'].pop()
-        elif payload['available_agents']:
+        elif payload['available_agents'] and not team_package:
             payload['available_agents'].pop()
+        elif feishu and compact_feishu(request, observations):
+            continue
         elif evidence:
             evidence.pop()
             omitted_sources += 1
@@ -199,8 +288,9 @@ def coordinator_context(snapshot: dict[str, Any], instruction: str, schema: Any)
             payload['document_parts'].pop(0)
         elif len(payload.get('loaded_skill_resources', [])) > 1:
             payload['loaded_skill_resources'].pop(0)
-        elif any(not method.get('required') for method in payload['loaded_skill_methods']):
-            method = next(item for item in payload['loaded_skill_methods'] if not item.get('required'))
+        elif any(not method.get('required') and not method.get('preloaded') for method in payload['loaded_skill_methods']):
+            method = next(item for item in payload['loaded_skill_methods']
+                          if not item.get('required') and not item.get('preloaded'))
             if len(method.get('instructions', '')) > 1000:
                 method['instructions'] = method['instructions'][:1000]
                 method['excerpt_only'] = True

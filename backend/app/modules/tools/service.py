@@ -20,13 +20,17 @@ def catalog(permissions=None, *, sandbox_enabled=True) -> list[ToolDefinition]:
             unavailable_reason=None if pdf_ready else 'PDF 导出依赖或中文字体尚未就绪'),
     ]
     if permissions is not None:
+        from app.core.config import get_settings
         from app.modules.agents.loop_tools import TOOL_PERMISSIONS
-        from app.modules.agents.sandbox_execution import configured
+        from app.modules.agents.sandbox_execution import accepting, configured
         from app.sandbox.contract import TOOL, LABEL
 
-        allowed = sandbox_enabled and configured() and (TOOL_PERMISSIONS[TOOL] | {'chat:use', 'agents:use'}).issubset(permissions)
+        allowed = sandbox_enabled and accepting() and configured() and (TOOL_PERMISSIONS[TOOL] | {'chat:use', 'agents:use'}).issubset(permissions)
+        settings = get_settings()
+        projects = allowed and settings.sandbox_allow_projects
         items.append(ToolDefinition(key=TOOL, name=LABEL, description='在隔离容器统计 CSV 的行数、缺失值和数值列范围，生成新的统计摘要。',
             category='数据处理', icon='workflow', output_formats=['CSV'], invocation_mode='planner',
+            sandbox_allow_projects=projects, sandbox_allow_devices=projects and settings.sandbox_allow_devices,
             available=allowed, unavailable_reason=None if allowed else '需要组织启用 Runner 并授予隔离执行权限'))
         names = {'record_material_note': '材料证据笔记', 'web_search': '公开资料检索', 'list_files': '文件空间目录', 'read_file': '资料文件读取',
                  'save_markdown': 'Markdown 交付', 'execute_skill': '自动调用 Skill', 'export_document': '文稿工作流导出',

@@ -22,6 +22,7 @@ from app.models.entities import FileAsset
 from app.models.tasks import TaskAction
 from app.modules.agents.loop_contracts import Strict, ReflectInput
 from app.modules.agents.material_memory import MaterialNote
+from app.modules.agents import funding_policy, project_checks, research_rate
 from app.services import definition_catalog as definitions, chat_skills, expert_releases, team_runs
 
 
@@ -147,16 +148,26 @@ class ExportInput(Strict):
         return self
 
 
-TOOL_SCHEMAS = {'record_material_note': MaterialNote, 'web_search': Search, 'read_file': ReadFile, 'list_files': ListFiles, 'save_markdown': SaveFile,
+TOOL_SCHEMAS = {'research_rate': research_rate.RateInput,
+                project_checks.BUDGET_TOOL: project_checks.BudgetInput,
+                project_checks.FIELD_TOOL: project_checks.FieldInput,
+                'record_material_note': MaterialNote, 'web_search': Search, 'read_file': ReadFile, 'list_files': ListFiles, 'save_markdown': SaveFile,
                 'execute_skill': SkillInput, 'export_document': ExportInput,
                 'write_document_section': WriteDocumentSection, 'assemble_document': AssembleDocument,
                 'load_skill': LoadSkill, 'read_package_resource': PackageResource, team_runs.TOOL: team_runs.TeamDispatch}
-TOOL_PERMISSIONS = {'record_material_note': {'files:read'}, 'web_search': set(), 'list_files': {'files:read'}, 'read_file': {'files:read'},
+TOOL_PERMISSIONS = {'research_rate': {'agents:use'}, 'record_material_note': {'files:read'}, 'web_search': set(),
+                    project_checks.BUDGET_TOOL: {'agents:use'}, project_checks.FIELD_TOOL: {'agents:use'},
+                    'list_files': {'files:read'}, 'read_file': {'files:read'},
                     'save_markdown': {'files:write'}, 'execute_skill': {'skills:use'}, 'export_document': {'files:write'},
                     'write_document_section': {'files:write'}, 'assemble_document': {'files:write'},
                     'load_skill': {'skills:use'}, 'read_package_resource': {'skills:use'}, team_runs.TOOL: {'agents:use'},
                     'csv_statistics': {'files:read', 'files:write', 'execution:sandbox_run'}}
 TOOL_DESCRIPTIONS = {
+    project_checks.BUDGET_TOOL: '按同一阶段合计人民币分项。传 stage、lines，每行给 item、amount、unit、source，'
+                                '可选已明确的 stated_total 和 ceiling。只核算给定分项，不补估缺项。',
+    project_checks.FIELD_TOOL: '比较稿件和原件中已定位的单个字段。传 field、kind、same_scope、draft 和 evidence，'
+                               '两侧填文档页段 source 和原值 value，必要时填 unit 与 operator。口径不同或不明置 same_scope=false。',
+    'research_rate': '仅复算给定汇总数。total 总数、missing 缺测数、qualified 合格数，denominator 为 valid（剔除缺测）或 all（全体），source 写表名、版本和行列位置。不得推测缺失输入。',
     'record_material_note': '保存可追溯材料笔记；arguments={source_action_id,quote,finding}。来源为本任务成功read_file动作，quote必须逐字来自该段原文，finding是待核实解读，不能当成已验证事实。',
     'web_search': '从 arxiv/crossref/wikipedia/github 检索公开资料。arguments={query,source,limit}，需用户允许联网；返回真实标题、摘要和来源链接。arxiv 普通关键词按 AND 组合，短语加双引号，也支持 all:/ti:/abs: 等原生布尔表达式；不要把年份当普通关键词。学术自然语言查询可选 crossref。空结果应简化检索条件或换源；来源连续失败或重复返回相同条目时必须换源。',
     'list_files': '列出本次可读取的文件，支持 q、parent_id、page。不指定 parent_id 时，同时从已绑定电脑查询 local_files 相对路径清单。每类每页最多40项。',
@@ -186,6 +197,8 @@ def available(db, org, allowed, *, profile=None, tool_scope=None, discover_catal
                   {'type': 'object', 'properties': {}, 'additionalProperties': False}}
              for key, permissions in TOOL_PERMISSIONS.items()
              if key != 'csv_statistics' and permissions.issubset(allowed) and (tool_scope is None or key in tool_scope) and
+             (key != 'research_rate' or research_rate.enabled(profile)) and
+              project_checks.enabled(key, profile) and
              (team_runs.enabled(profile) if key == team_runs.TOOL else not published or key in profile['tool_keys'])]
     if tool_scope is not None:
         return tools, [], []
@@ -197,8 +210,9 @@ def available(db, org, allowed, *, profile=None, tool_scope=None, discover_catal
                     definitions.check_snapshot(db, org, expert_releases.member_profile(profile, role), allowed)
                 except ModelCallError:
                     continue
-                agents.append({'key': role['key'], 'name': role['name']})
-        skills = [{key: item[key] for key in ('key', 'name', 'description')} for item in profile['skills']
+                agents.append({k: role[k] for k in ('key', 'name', 'source_name') if k in role})
+        skills = [{key: item[key] for key in ('key', 'name', 'description', 'source_name') if item.get(key)}
+                  for item in profile['skills']
                   if 'skills:use' in allowed and set(item['required_permissions']).issubset(allowed)]
         return [item for item in tools if agents or item['name'] != team_runs.TOOL], agents, skills
     agents = [{'key': 'research', 'name': '资料分析子代理'}, {'key': 'reviewer', 'name': '独立审阅子代理'}]
@@ -209,7 +223,17 @@ def available(db, org, allowed, *, profile=None, tool_scope=None, discover_catal
                 continue
             if row.key == (profile or {}).get('key'):
                 continue
-            if row.executor_key in {'manuscript', 'workbuddy'} and definitions.executable(row, definitions.linked(db, row), allowed):
+            if row.published_release_id:
+                if 'agents:use' not in allowed:
+                    continue
+                release = expert_releases.own(db, row, row.published_release_id)
+                try:
+                    expert_releases.checked_profile(db, row, release, allowed)
+                except ModelCallError:
+                    continue
+                card = release.snapshot['card']
+                agents.append({field: card[field] for field in ('key', 'name', 'description')})
+            elif row.executor_key in {'manuscript', 'workbuddy'} and definitions.executable(row, definitions.linked(db, row), allowed):
                 agents.append({'key': row.key, 'name': row.name, 'description': row.description})
     skills = []
     if 'skills:use' in allowed:
@@ -259,6 +283,19 @@ def frozen_skill(db, run, row):
 def validate_action(db, run, action, allowed):
     from app.modules.skills import guided
 
+    funding_policy.check_action(run.request, getattr(run, 'state', None), action.action, action.name, action.arguments)
+    if run.request.get('_lark_skill'):
+        if action.action == 'tool':
+            from app.services import lark_tasks
+            return lark_tasks.parse(db, run, action.name, action.arguments, allowed)[0]
+        if action.action != 'reflect' or action.name or action.arguments.get('candidate_file_id'):
+            raise ModelCallError('TASK_TOOL_ARGUMENTS', '飞书技能任务仅支持专用工具和文本审阅')
+    if run.request.get('_connector_grant'):
+        if action.action == 'tool':
+            from app.services.connector_tasks import arguments as connector_arguments
+            return connector_arguments(db, run, action.name, action.arguments, allowed)
+        if action.action != 'reflect' or action.arguments.get('candidate_file_id') or action.name:
+            raise ModelCallError('TASK_TOOL_ARGUMENTS', '本轮仅支持 GitHub 只读查询和文本审阅')
     if action.name == 'csv_statistics':
         bound = run.request.get('_sandbox_input')
         if (action.action != 'tool' or not bound or run.request.get('_selection', {}).get('action') != action.name
@@ -275,6 +312,10 @@ def validate_action(db, run, action, allowed):
             raise ModelCallError('TASK_TOOL_ARGUMENTS', '组织策略限制当前工具')
     root = run.request.get('_expert') or {}
     published = bool(root.get('expert_release'))
+    if action.name == 'research_rate' and not research_rate.enabled(root):
+        raise ModelCallError('TASK_TOOL_ARGUMENTS', '本次任务未提供汇总复算工具')
+    if action.action == 'tool' and not project_checks.enabled(action.name, root):
+        raise ModelCallError('TASK_TOOL_ARGUMENTS', '本次任务未提供该项目核对工具')
     if (published and action.action == 'tool' and action.name not in root['tool_keys']
             and action.name != team_runs.TOOL):
         raise ModelCallError('TASK_TOOL_ARGUMENTS', '此工具未纳入专家的发布版本')
@@ -331,6 +372,11 @@ def validate_action(db, run, action, allowed):
                     if pinned and pinned['key'] == row.key:
                         definitions.check_snapshot(db, run.org_id, pinned, allowed)
                         values['_definition'] = pinned
+                    elif row.published_release_id:
+                        if 'agents:use' not in allowed:
+                            raise ValueError()
+                        release = expert_releases.own(db, row, row.published_release_id)
+                        values['_definition'] = expert_releases.checked_profile(db, row, release, allowed)
                     else:
                         values['_definition'] = definitions.snapshot(db, row, allowed)
             return values
@@ -426,9 +472,27 @@ def validate_action(db, run, action, allowed):
 def check_access(db, run, action, allowed):
     from app.modules.skills import guided
 
+    funding_policy.check_action(run.request, run.state, action.kind, action.name,
+                                action.arguments, code='TASK_ACCESS_REVOKED')
+    if run.request.get('_lark_skill'):
+        from app.services import lark_tasks
+        return lark_tasks.check_action(db, run, action, allowed)
+    if run.request.get('_connector_grant'):
+        if action.kind == 'reflect' and action.name == 'reflect' and not action.arguments.get('candidate_file_id'):
+            return
+        if action.kind != 'tool':
+            raise ModelCallError('TASK_ACCESS_REVOKED', '仓库任务禁止委派或访问其他工具')
+        from app.services.connector_tasks import arguments as connector_arguments
+        values = {k: v for k, v in action.arguments.items() if k not in {'summary', 'task_id'}}
+        connector_arguments(db, run, action.name, values, allowed)
+        return
     guided.check_action(run, action.kind, action.name, action.arguments)
     root = run.request.get('_expert') or {}
     published = bool(root.get('expert_release'))
+    if action.kind == 'tool' and action.name == 'research_rate' and not research_rate.enabled(root):
+        raise ModelCallError('TASK_ACCESS_REVOKED', '当前版本未提供汇总复算工具')
+    if action.kind == 'tool' and not project_checks.enabled(action.name, root):
+        raise ModelCallError('TASK_ACCESS_REVOKED', '当前版本未提供该项目核对工具')
     if (published and action.kind == 'tool' and action.name not in root['tool_keys']
             and not (action.name == team_runs.TOOL and team_runs.enabled(root))):
         raise ModelCallError('TASK_ACCESS_REVOKED', '该工具不属于专家发布版本')
@@ -477,7 +541,8 @@ def check_access(db, run, action, allowed):
         validate_entries(db, run, materials)
     profile = action.arguments.get('_definition')
     if profile:
-        if ('agents:use' if published else 'skills:use') not in allowed:
+        if (('agents:use' if published else 'skills:use') not in allowed
+                or profile.get('expert_release') and 'agents:use' not in allowed):
             raise ModelCallError('TASK_ACCESS_REVOKED', '专家技能使用权限已撤销')
         definitions.check_snapshot(db, run.org_id, profile, allowed)
     if skill := action.arguments.get('_skill'):
@@ -550,6 +615,10 @@ async def search(values):
         'github': ('https://api.github.com/search/repositories', {'q': query, 'per_page': limit}),
     }
     url, parameters = endpoints[source]
+    window = values.get('_date_window')
+    if window:
+        from app.modules.agents import search_dates
+        parameters = search_dates.parameters(source, parameters, window)
     try:
         async with httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False,
                                      headers={'User-Agent': 'HaigongWorkspace/1.0 (research tool)'}) as client:
@@ -581,13 +650,17 @@ async def search(values):
                          for row in works]
             elif source == 'github':
                 items = [{'title': row['full_name'], 'url': row['html_url'], 'summary': row.get('description'),
-                          'stars': row['stargazers_count'], 'updated_at': row['updated_at']} for row in body.get('items', [])]
+                          'stars': row['stargazers_count'], 'updated_at': row['updated_at'],
+                          'published': row.get('created_at')} for row in body.get('items', [])]
             else:
                 items = [{'title': row['title'], 'url': 'https://en.wikipedia.org/?curid=' + str(row['pageid']),
                           'summary': re.sub('<[^>]+>', '', row.get('snippet', ''))} for row in body.get('query', {}).get('search', [])]
         if source == 'arxiv' and any(item['url'].startswith('http://arxiv.org/api/errors') or item['title'].lower() == 'error' for item in items):
             raise ModelCallError('TASK_SEARCH_QUERY_INVALID', 'arXiv 拒绝了检索表达式，请简化关键词或更换资料源')
+        if window:
+            items = search_dates.filter_items(items, window)
         return {'source': source, 'query': query, 'query_version': 2, 'effective_query': parameters.get('search_query', query), 'items': items[:limit],
+                **({'date_window': window} if window else {}),
                 'note': '检索摘要与元数据；不代表已阅读全文或独立核实全部结论' + ('；没有匹配结果，请简化条件或更换资料源' if not items else '')}
     except httpx.TimeoutException:
         raise ModelCallError('TASK_SEARCH_TIMEOUT', '当前资料源连接超时，请更换资料源，勿反复重试同一来源') from None
@@ -793,6 +866,12 @@ def loaded_skill_observation(saved):
 async def execute(job, snapshot, action):
     if not action.get('id') or not job.get('run_id'):
         raise ModelCallError('TASK_ACTION_CHANGED', '工具执行缺少有效运行与动作检查点')
+    from app.services import connector_tasks
+    if action['kind'] == 'tool' and action['name'] in {'lark_cli', 'lark_reference'}:
+        from app.services import lark_tasks
+        return await asyncio.to_thread(lark_tasks.execute, job, action['id'])
+    if action['kind'] == 'tool' and action['name'] in connector_tasks.TOOLS:
+        return await asyncio.to_thread(connector_tasks.execute, job, action['id'])
     from app.modules.agents.document_workspace import operation
     # 在独立短事务中复核本次动作与租约，防止外部操作继续使用失效授权。
     def verify():
@@ -804,6 +883,10 @@ async def execute(job, snapshot, action):
     if action['kind'] == 'tool' and name == team_runs.TOOL:
         return await team_runs.execute(job, snapshot, action)
     if action['kind'] == 'reflect':
+        if snapshot.get('research_coverage') and (snapshot['request'].get('_expert') or {}).get('research_code') in {'T01', 'T02', 'T03'}:
+            from app.modules.agents.research_review import team_activity
+            activity = await asyncio.to_thread(team_activity, job, action['id'])
+            snapshot = {**snapshot, 'research_coverage': {**snapshot['research_coverage'], **activity}}
         if args.get('candidate_file_id'):
             from app.modules.agents.document_workspace import reflect_file
             return await reflect_file(job, snapshot, action)
@@ -819,6 +902,12 @@ async def execute(job, snapshot, action):
                 source = read_excerpt(db, run.org_id, run.request['handoff']['refs'][args['number'] - 1])
                 return {key: value for key, value in source.items() if key != 'excerpt'}
         return await asyncio.to_thread(read_selected)
+    if name == 'research_rate':
+        return research_rate.RateInput.model_validate({k: v for k, v in args.items()
+                                                       if k not in {'summary', 'task_id'}}).calculate()
+    if name in project_checks.MANAGED_TOOLS:
+        return TOOL_SCHEMAS[name].model_validate({k: v for k, v in args.items()
+                                                  if k not in {'summary', 'task_id'}}).calculate()
     if name == 'record_material_note':
         return {'material_note': args['_material_note'], 'summary': '已保存原文引用与待核实解读'}
     if name == 'web_search':

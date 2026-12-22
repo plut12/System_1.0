@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from app.core.config import get_settings
 from app.integrations.chat_stream import stream_chat
 from app.integrations.models import ModelCallError
+from app.modules.agents.model_metrics import safe_metrics
 from app.modules.skills.runtime import HARNESS_VERSION
 from app.services.context_builder import estimate, input_budget
 
@@ -90,6 +91,8 @@ async def structured_generate(*, connection, window, messages, schema, decode, n
     current = base
     use_schema, fallback, repairs, calls, output_retries = True, False, 0, 0, 0
     issues, last_progress = [], 0
+    attempt_started, measured_calls = started, 0
+    text, first_content_ms, previous_finish_reason = '', None, None
     max_seconds = get_settings().agent_model_timeout_seconds if timeout_seconds is None else max(.001, timeout_seconds)
     stream = stream or stream_chat
 
@@ -99,6 +102,24 @@ async def structured_generate(*, connection, window, messages, schema, decode, n
             await on_trace({'phase': phase, 'message': message, 'harness_version': HARNESS_VERSION,
                 'attempt': calls, 'repairs': repairs, **data})
 
+    async def measure(outcome, *, result=None):
+        nonlocal measured_calls
+        now = monotonic()
+        result = result or {}
+        metrics = safe_metrics({**result.get('diagnostics', {}),
+            'max_output_tokens': connection.max_tokens, 'received_characters': len(text),
+            'latency_ms': round((now - attempt_started) * 1000),
+            'stage_latency_ms': round((now - started) * 1000),
+            'stage_timeout_ms': round(max_seconds * 1000),
+            'first_content_ms': result.get('first_content_ms', first_content_ms),
+            'finish_reason': result.get('finish_reason'), 'previous_finish_reason': previous_finish_reason,
+            'attempts': calls, 'repairs': repairs, 'output_retries': output_retries, 'outcome': outcome,
+            'stream_state': 'ended' if result else 'streaming' if first_content_ms is not None else 'awaiting_content'})
+        measured_calls = calls
+        if on_measure:
+            await on_measure(metrics)
+        return metrics
+
     try:
         async with asyncio.timeout(max_seconds):
             while calls < 3:
@@ -106,36 +127,32 @@ async def structured_generate(*, connection, window, messages, schema, decode, n
                 if estimate(current) > budget:
                     raise ModelCallError('AGENT_CONTEXT_TOO_LARGE', '写作输入和纠正上下文超过模型预算')
                 calls += 1
+                attempt_started = monotonic()
+                text, result, first_content_ms = '', None, None
                 mode = ('ollama_schema' if connection.provider == 'ollama' else 'json_object') if use_schema else 'prompt_json'
                 await trace('model_started', '按文稿契约生成内容', output_mode=mode, max_output_tokens=connection.max_tokens)
-                text, result = '', None
                 try:
                     async for event in stream(connection, current, budget=max(.001, max_seconds - (monotonic() - started)),
                                               output_schema=schema_json if use_schema else None):
                         if event['type'] == 'delta':
                             text += event['text']
                             now = monotonic()
+                            if first_content_ms is None and event['text']:
+                                first_content_ms = event.get('first_content_ms', round((now - attempt_started) * 1000))
                             if on_progress and now - last_progress >= 1:
                                 await on_progress(len(text))
                                 last_progress = now
                         elif event['type'] == 'result':
                             result = event
                 except ModelCallError as error:
-                    if on_measure:
-                        from app.modules.agents.model_metrics import safe_metrics
-                        await on_measure(safe_metrics({'max_output_tokens': connection.max_tokens,
-                            'received_characters': len(text), 'attempts': calls, 'repairs': repairs,
-                            'output_retries': output_retries,
-                            'outcome': 'incomplete' if error.code == 'MODEL_STREAM_INCOMPLETE' else 'failed'}))
+                    if error.code == 'MODEL_TIMEOUT':
+                        raise TimeoutError from None
+                    measured = await measure('incomplete' if error.code == 'MODEL_STREAM_INCOMPLETE' else 'failed')
                     if error.details:
                         await trace('response_limit_exceeded', '模型响应触发大小保护，已保留安全计数',
                                     error_code=error.code, diagnostics=error.details)
-                    if error.code == 'MODEL_TIMEOUT':
-                        raise ModelCallError('AGENT_MODEL_TIMEOUT', '当前写作阶段超过总时间预算') from None
                     if error.code == 'MODEL_STREAM_INCOMPLETE':
-                        raise OutputFailure('AGENT_RESPONSE_INCOMPLETE', {
-                            'max_output_tokens': connection.max_tokens, 'received_characters': len(text),
-                            'attempts': calls, 'repairs': repairs, 'output_retries': output_retries}) from None
+                        raise OutputFailure('AGENT_RESPONSE_INCOMPLETE', measured) from None
                     if error.code == 'MODEL_STRUCTURED_OUTPUT_UNSUPPORTED' and not fallback and use_schema:
                         fallback, use_schema = True, False
                         extra = current[len(base):]
@@ -144,20 +161,12 @@ async def structured_generate(*, connection, window, messages, schema, decode, n
                         await trace('compatibility_fallback', '服务不支持结构化参数，使用提示词契约并继续严格校验')
                         continue
                     raise
-                from app.modules.agents.model_metrics import safe_metrics
-                measured = safe_metrics({**(result or {}).get('diagnostics', {}),
-                    'max_output_tokens': connection.max_tokens, 'received_characters': len(text),
-                    'latency_ms': round((monotonic() - started) * 1000),
-                    'first_content_ms': (result or {}).get('first_content_ms'),
-                    'finish_reason': (result or {}).get('finish_reason'), 'attempts': calls,
-                    'repairs': repairs, 'output_retries': output_retries,
-                    'outcome': 'incomplete' if not result else 'truncated'
-                    if result.get('finish_reason') in ('length', 'limit') else 'complete'})
-                if on_measure:
-                    await on_measure(measured)
+                truncated = (result or {}).get('finish_reason') in ('length', 'limit')
+                measured = await measure('truncated' if truncated else 'complete' if result else 'incomplete', result=result)
                 if not result:
                     raise OutputFailure('AGENT_RESPONSE_INCOMPLETE', measured)
-                if result.get('finish_reason') in ('length', 'limit'):
+                if truncated:
+                    previous_finish_reason = result['finish_reason']
                     await trace('validation_failed', '输出未完整结束，保留前序检查点',
                                 issues=[{'path': '$', 'code': 'output_truncated'}])
                     retry_tokens = min(output_retry_limit or 0, connection.max_tokens * 2)
@@ -219,5 +228,8 @@ async def structured_generate(*, connection, window, messages, schema, decode, n
                     'normalizations': sorted(set(changes + adapted)), 'max_output_tokens': connection.max_tokens,
                     'stream': result.get('diagnostics', {}).get('stream', {})}
     except TimeoutError:
-        raise ModelCallError('AGENT_MODEL_TIMEOUT', '当前写作阶段超过总时间预算') from None
+        details = await measure('timeout') if calls > measured_calls else {'stage_timeout_ms': round(max_seconds * 1000)}
+        error = ModelCallError('AGENT_MODEL_TIMEOUT', '当前模型阶段超过总时间预算')
+        error.details = details
+        raise error from None
     raise OutputFailure('AGENT_INVALID_OUTPUT', {'issues': issues, 'attempts': calls})

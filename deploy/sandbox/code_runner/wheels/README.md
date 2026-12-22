@@ -1,0 +1,1 @@
+For offline builds put linux/amd64 wheels here along with a hash-pinned compute.lock covering every direct and transitive dependency in compute-requirements.txt. No packages are installed while processing tasks.

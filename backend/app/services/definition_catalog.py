@@ -239,7 +239,10 @@ def public(db, row):
     data = {c.name: getattr(row, c.name) for c in row.__table__.columns}
     if isinstance(row, Agent):
         skills = linked(db, row)
-        data.update(skill_ids=[s.id for s in skills], skills=[{'id': s.id, 'name': s.name, 'stage': s.stage, 'is_enabled': s.is_enabled, 'is_visible': s.is_visible} for s in skills], runnable=executable(row, skills))
+        data.update(skill_ids=[s.id for s in skills], skills=[{
+            'id': s.id, 'key': s.key, 'name': s.name, 'stage': s.stage, 'is_enabled': s.is_enabled,
+            'is_visible': s.is_visible, 'is_private': bool(row.package_id and s.package_id == row.package_id),
+        } for s in skills], runnable=executable(row, skills))
     elif row.package_id and row.source_name == 'multi-search-engine':
         from app.models.capability_packages import CapabilityPackage
         from app.modules.skills.controlled_search import matches
@@ -264,6 +267,16 @@ def validate_links(db, ctx, agent, values):
         if spec.skill_keys else len(found) == len(spec.skill_stages) and {s.stage for s in found} == set(spec.skill_stages))
     if values['is_enabled'] and (not valid or any(not s.is_enabled or s.tool_names for s in found)):
         fail(422, 'INVALID_SKILL_LINKS', '启用前需关联该执行器要求的全部已启用且无外部工具的 Skill')
+    by_id = {skill.id: skill for skill in found}
+    return [by_id[ident] for ident in skill_ids]
+
+
+def check_role_preloads(roles, linked_names, enabled):
+    preloads = {a['source_name']: list(dict.fromkeys(a['preload_skills']))
+                for a in roles if enabled and a.get('preload_skills')}
+    if any(set(names) - linked_names for names in preloads.values()):
+        fail(422, 'AGENT_PRELOAD_MISSING', '角色声明的预载技能未关联，请重新关联、修改文件头的 skills 或关闭按角色预载')
+    return preloads
 
 
 # 确保技能声明的权限码都来自系统目录，拒绝无效或拼写错误的权限。
@@ -312,8 +325,13 @@ def save(db, ctx, model, body, ident=None):
     if values.get('is_enabled') and not (model is Skill and values['uses_releases']) and not package_ready(row):
         fail(422, 'CAPABILITY_DEPENDENCIES_UNSUPPORTED', '实现包有未接入依赖，不能启用')
     if model is Agent:
-        if not ident or 'skill_ids' in provided or ('is_enabled' in provided and values['is_enabled']):
-            validate_links(db, ctx, row, values)
+        if not ident or 'skill_ids' in provided or 'executor_key' in provided or ('is_enabled' in provided and values['is_enabled']):
+            skills = validate_links(db, ctx, row, values)
+            if row.package_id and 'skill_ids' in provided and (package := catalog_package(db, row)):
+                # 单独调整关联时也要保留预载依赖。整包修订则按更新后的角色声明校验。
+                meta = package.manifest['_haigong_import']
+                private = {s.source_name for s in skills if s.package_id == row.package_id}
+                check_role_preloads(meta['agents'], private, meta.get('folder_entry') or meta.get('preload_enabled'))
     else:
         validate_permissions(db, values)
         if values.get('discovery_config'):

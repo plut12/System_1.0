@@ -160,4 +160,11 @@ onUnmounted(() => {
 .document-preview-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:220px;text-align:center;color:var(--text-muted);font-size:13px}.document-preview-state p{margin:0;max-width:360px}.document-preview-source{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.9 ui-monospace,monospace;margin:0;color:var(--text-secondary)}
 .document-preview-body :deep(.assistant-markdown h1){font-size:24px;line-height:1.55;margin-bottom:24px}.document-preview-body :deep(.assistant-markdown h2){margin-top:30px;padding-top:18px;border-top:1px solid var(--border-soft);font-size:19px}.document-preview-body :deep(.assistant-markdown pre){max-width:100%;overflow-x:auto}.document-preview-body :deep(.assistant-markdown table){display:block;overflow-x:auto;max-width:100%}
 @media(max-width:1100px){.document-preview{position:absolute;inset:0;z-index:30;border-left:0}.document-preview-tab{max-width:min(280px,calc(100vw - 80px))}.document-preview-body{padding:24px 22px 48px}.document-preview-toolbar{padding:12px}.document-preview-header{padding:8px 12px}.document-preview-body :deep(.assistant-markdown h1){font-size:21px}.document-preview-actions{gap:2px}}
+/* 桌面分栏的文档可能与手机同宽，按实际栏宽保留表格的可读空间。 */
+.document-preview[role="complementary"] { container: preview / inline-size; }
+@container preview (max-width: 520px) {
+  .document-preview-body { padding: 24px 20px 48px; }
+  .document-preview-body :deep(.assistant-markdown h1) { font-size: 21px; }
+  .document-preview-body :deep(.assistant-markdown :is(th, td)) { padding: 9px 10px; font-size: 12px; }
+}
 </style>

@@ -42,6 +42,7 @@ class TurnSelection(BaseModel):
     parent_id: UUID | None = None
     parent_version: int | None = Field(default=None, ge=1)
     source: CSVSource | None = None
+    delivery_mode: Literal['server_only', 'create_only'] | None = None
 
     @model_validator(mode='after')
     def validate_reference(self):
@@ -60,6 +61,10 @@ class TurnSelection(BaseModel):
             raise ValueError('只有资料检索可指定检索来源')
         if self.source and (self.kind != 'tool' or self.key != CSV_TOOL):
             raise ValueError('只有 CSV 统计支持选择此类来源')
+        if self.kind == 'tool' and self.key == CSV_TOOL:
+            self.delivery_mode = self.delivery_mode or 'server_only'
+        elif self.delivery_mode is not None:
+            raise ValueError('只有 CSV 统计支持选择结果交付方式')
         return self
 
 
@@ -95,6 +100,8 @@ def source_message(db, conversation, ident, allowed):
     if not message or not message.content.strip():
         raise ModelCallError('CAPABILITY_SOURCE_UNAVAILABLE', '请选择本会话已完成且有正文的回复')
     details = message.run_details or {}
+    if details.get('integration'):
+        raise ModelCallError('CAPABILITY_SOURCE_UNAVAILABLE', '外部来源仅限当前任务，不能作为普通回复导出')
     if knowledge_access.message_dependencies(db, message) or (details.get('rag') or {}).get('evidence_count'):
         raise ModelCallError('CAPABILITY_SOURCE_UNAVAILABLE', '知识库来源请使用带引用权限的报告导出')
     if refs := details.get('_ask_files'):

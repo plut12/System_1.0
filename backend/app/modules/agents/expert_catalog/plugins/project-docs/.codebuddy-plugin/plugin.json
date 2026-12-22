@@ -1,0 +1,66 @@
+{
+  "name": "project-docs",
+  "version": "1.0.2",
+  "description": "处理项目实施方案、会议纪要、日常工作记录和变更申请。用户选定文种后，只加载相应写作规则。形成文稿与行动项，批准权留给项目责任人。",
+  "agents": [
+    "./agents/project-docs.md"
+  ],
+  "skills": [
+    "./skills/manuscript-plan",
+    "./skills/manuscript-draft",
+    "./skills/manuscript-review",
+    "./skills/project-source-check",
+    "./skills/work-plan",
+    "./skills/meeting-minutes",
+    "./skills/change-request"
+  ],
+  "expertType": "agent",
+  "agentName": "project-docs",
+  "displayName": {
+    "zh": "项目文档撰写专家",
+    "en": "Project Documentation Specialist"
+  },
+  "profession": {
+    "zh": "项目文档撰写专家",
+    "en": "Project Documentation Specialist"
+  },
+  "displayDescription": {
+    "zh": "处理项目实施方案、会议纪要、日常工作记录和变更申请。用户选定文种后，只加载相应写作规则。形成文稿与行动项，批准权留给项目责任人。",
+    "en": "Prepare implementation plans, minutes, activity records and pending change requests with evidence for each action."
+  },
+  "categoryId": "科研项目",
+  "defaultInitPrompt": {
+    "zh": "依据当前任务书与开题确认稿，编写实施方案，列出工作包、依赖、责任岗位、进度和检查依据。",
+    "en": "Prepare an implementation plan with work packages, dependencies, responsibilities, schedules and verification evidence."
+  },
+  "plugin": "project-docs",
+  "tags": [
+    "R06",
+    {
+      "zh": "项目文档",
+      "en": "Project documentation"
+    },
+    {
+      "zh": "变更管理",
+      "en": "Change management"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "依据当前任务书与开题确认稿，编写实施方案，列出工作包、依赖、责任岗位、进度和检查依据。",
+      "en": "Prepare an implementation plan with work packages, dependencies, responsibilities, schedules and verification evidence."
+    },
+    {
+      "zh": "据原始记录整理会议纪要。区分讨论、建议和正式决定，列出行动项及依据。未批准的变更保留建议状态。",
+      "en": "Draft minutes separating proposals from decisions and preserve the status of unapproved changes."
+    },
+    {
+      "zh": "据本期事实凭证汇编工作记录，区分计划与实际，合并同一凭证的重复记录，列出证明索引。",
+      "en": "Compile period records, separating plans and actual work, and deduplicate repeated evidence."
+    },
+    {
+      "zh": "起草一份待批变更申请。将原条款、拟改内容、理由、影响和待办手续并列，保留现行版本和原生效日期。",
+      "en": "Draft a pending change request comparing current terms, proposed changes, reasons, implications and remaining approvals."
+    }
+  ]
+}

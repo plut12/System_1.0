@@ -1,0 +1,172 @@
+name: haigong-business
+
+x-runtime-env: &runtime
+  path: ${BUSINESS_CONFIG_DIR:-/etc/haigong/business}/runtime.env
+  format: raw
+x-sandbox-env: &sandbox
+  path: ${BUSINESS_CONFIG_DIR:-/etc/haigong/business}/sandbox.env
+  format: raw
+x-dispatcher-env: &dispatcher
+  path: ${BUSINESS_CONFIG_DIR:-/etc/haigong/business}/dispatcher.env
+  format: raw
+x-maintenance-env: &maintenance
+  path: ${BUSINESS_CONFIG_DIR:-/etc/haigong/business}/maintenance.env
+  format: raw
+x-feishu-env: &feishu
+  path: ${BUSINESS_CONFIG_DIR:-/etc/haigong/business}/feishu.env
+  format: raw
+  required: false
+
+x-client-files: &client-files
+  - &runner-client
+    type: bind
+    source: ${RUNNER_CLIENT_DIR:-/etc/haigong/runner-client}
+    target: /etc/haigong-runner-client
+    read_only: true
+    bind:
+      create_host_path: false
+x-connector-files: &connector-files
+  - *runner-client
+  - type: bind
+    source: /var/lib/haigong-lark
+    target: /var/lib/haigong-lark
+    read_only: false
+    bind:
+      create_host_path: false
+
+x-app: &app
+  image: ${BUSINESS_IMAGE:?Set the approved business release image}
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      PYTHON_BASE: ${PYTHON_BASE:?Set an approved python:3.12-slim-bookworm image digest}
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777
+  environment: &production
+    ENVIRONMENT: production
+    COOKIE_SECURE: "true"
+    LOCAL_DESKTOP_ENABLED: "false"
+    SANDBOX_PRODUCTION: "true"
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 90s
+
+x-worker-check: &worker-check
+  interval: 15s
+  timeout: 5s
+  start_period: 60s
+  retries: 3
+
+services:
+  api:
+    <<: *app
+    networks: [ingress]
+    env_file: [*runtime, *sandbox, *feishu]
+    environment: &connector-env
+      <<: *production
+      HAIGONG_FEISHU_MODE: ${HAIGONG_FEISHU_MODE:-cli}
+    volumes: *connector-files
+    command: ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--forwarded-allow-ips", "*"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      start_period: 45s
+      retries: 3
+
+  agent-worker:
+    <<: *app
+    env_file: [*runtime, *sandbox, *dispatcher, *feishu]
+    environment: *connector-env
+    volumes: *connector-files
+    command: ["python", "-m", "app.workers.agent_worker", "--queue", "all"]
+    healthcheck:
+      <<: *worker-check
+      test: ["CMD", "python", "-c", "from app.integrations.cache import cache; raise SystemExit(not cache.exists('hg:v1:agent-worker:heartbeat'))"]
+
+  memory-worker:
+    <<: *app
+    env_file:
+      - *runtime
+      - path: ${BUSINESS_CONFIG_DIR:-/etc/haigong/business}/memory.env
+        format: raw
+    command: ["python", "-m", "app.workers.memory_worker"]
+    healthcheck:
+      <<: *worker-check
+      test: ["CMD", "python", "-c", "from app.integrations.cache import cache; raise SystemExit(not cache.exists('hg:v1:memory-worker:heartbeat'))"]
+
+  rag-worker:
+    <<: *app
+    env_file:
+      - *runtime
+      - *dispatcher
+      - path: ${BUSINESS_CONFIG_DIR:-/etc/haigong/business}/rag.env
+        format: raw
+        required: false
+    command: ["python", "-m", "app.workers.rag_worker"]
+    healthcheck:
+      <<: *worker-check
+      test: ["CMD", "python", "-c", "from app.integrations.cache import cache; raise SystemExit(not cache.exists('hg:v1:rag-worker:heartbeat'))"]
+
+  evaluation-worker:
+    <<: *app
+    env_file: [*runtime, *dispatcher]
+    command: ["python", "-m", "app.workers.evaluation_worker"]
+    healthcheck:
+      <<: *worker-check
+      test: ["CMD", "python", "-c", "from app.integrations.cache import cache; raise SystemExit(not cache.exists('hg:v1:evaluation-worker:heartbeat'))"]
+
+  web:
+    networks: [ingress]
+    image: ${WEB_IMAGE:?Set the approved web release image}
+    build:
+      context: .
+      dockerfile: web.Dockerfile
+      args:
+        NGINX_BASE: ${NGINX_BASE:?Set an approved nginx:alpine image digest}
+    user: "101:101"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
+    ports:
+      - "127.0.0.1:${WEB_PORT:-18080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/index.html"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  migrate:
+    <<: *app
+    profiles: [maintenance]
+    restart: "no"
+    env_file: [*runtime, *maintenance]
+    entrypoint: ["python", "-m", "alembic"]
+    command: ["upgrade", "head"]
+
+  preflight:
+    <<: *app
+    profiles: [maintenance]
+    restart: "no"
+    env_file: [*runtime, *sandbox, *dispatcher, *maintenance]
+    volumes: *client-files
+    entrypoint: ["python", "-m", "app.sandbox.preflight"]
+    command: ["check"]
+
+networks:
+  # Only the HTTPS gateway reaches the API. Worker queues and their external
+  # database, Redis, object storage and vector service use the default bridge.
+  ingress:
+    driver: bridge

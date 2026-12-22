@@ -1,0 +1,66 @@
+{
+  "name": "nsfc-application-advisor",
+  "version": "1.0.0",
+  "description": "Guide applicants through NSFC requirements, evidence checks and review of their own drafts.",
+  "author": {
+    "name": "Haigong Workspace",
+    "email": "experts@haigong.invalid"
+  },
+  "expertType": "agent",
+  "agents": [
+    "./agents/nsfc-application-advisor.md"
+  ],
+  "agentName": "nsfc-application-advisor",
+  "skills": [
+    "./skills/nsfc-guidance",
+    "./skills/nsfc-research-evidence",
+    "./skills/nsfc-draft-review"
+  ],
+  "displayName": {
+    "zh": "国自然申报辅导与预评专家",
+    "en": "NSFC Application Advisor"
+  },
+  "profession": {
+    "zh": "国自然申报辅导与预评专家",
+    "en": "NSFC Application Advisor"
+  },
+  "displayDescription": {
+    "zh": "核对国家自然科学基金申请年度与类别，提供申请人自写提纲、文献与代表作核查，以及可定位的原稿预评。",
+    "en": "Guide applicants through NSFC requirements, evidence checks and review of their own drafts."
+  },
+  "categoryId": "15-Education",
+  "defaultInitPrompt": {
+    "zh": "请按指定年度和类别核对申请材料，交给我一份用于自写的提纲问题、参考文献核查表和依托单位待核事项。",
+    "en": "Review this call and prepare author questions, citation checks and institutional confirmations."
+  },
+  "plugin": "nsfc-application-advisor",
+  "tags": [
+    {
+      "zh": "国家自然科学基金",
+      "en": "NSFC"
+    },
+    {
+      "zh": "申请辅导",
+      "en": "Application guidance"
+    },
+    {
+      "zh": "原稿预评",
+      "en": "Draft review"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请按指定年度和类别核对申请材料，交给我一份用于自写的提纲问题、参考文献核查表和依托单位待核事项。",
+      "en": "Review this call and prepare author questions, citation checks and institutional confirmations."
+    },
+    {
+      "zh": "我上传了自己写的稿件，请按对应类别预评立项依据、可行性和研究基础，逐条给位置与补证要求。",
+      "en": "Review my own draft and give section-level issues and evidence requests."
+    },
+    {
+      "zh": "请列出科学问题、研究依据和备选方案的自写提纲问题，以及我需要人工核实的文献线索。",
+      "en": "Prepare author questions about the scientific problem and alternatives, and citation leads for manual verification."
+    }
+  ],
+  "avatar": "avatars/nsfc-application-advisor.png"
+}

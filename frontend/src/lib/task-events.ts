@@ -66,7 +66,7 @@ export function taskEventTrace(run: TaskRun): TaskTraceEntry[] {
         : event.status === 'denied' ? 'warning' : 'neutral'
       entry.message ||= name
       // 重试可能已更新 action.result；失败事件不能借用后来成功的文件或检查结论。
-      if (event.status === 'completed' && action?.status === 'completed') {
+      if (!run.code && event.status === 'completed' && action?.status === 'completed') {
         const resultFile = action.result.file
         const fileId = resultFile && typeof resultFile === 'object' ? (resultFile as Record<string, unknown>).id : undefined
         // 定位本次事件所关联的产物文件。
@@ -86,9 +86,11 @@ export function taskEventTrace(run: TaskRun): TaskTraceEntry[] {
         answer: ['信息已补充', '已提交补充信息，继续处理任务'],
         approve: ['计划已确认', '已确认当前计划，继续执行'],
         revise: ['调整计划', '已提交调整意见，重新规划'],
-        allow_once: ['许可已授予', `仅允许本次使用${selectedTool || '此工具'}`],
+        allow_once: ['许可已授予', run.code ? '仅批准本版脚本执行一次' : `仅允许本次使用${selectedTool || '此工具'}`],
         allow_run: ['许可已授予', `本任务允许使用${selectedTool || '此工具'}`],
-        deny: ['已拒绝', `已拒绝使用${selectedTool || '此工具'}，继续选择后续方案`],
+        allow_code_task: ['许可已授予', '允许本任务在已确认范围内自动编程'],
+        allow_code_step: ['逐次确认', '每次执行脚本前须再次确认'],
+        deny: ['已拒绝', run.code ? '已拒绝沙箱编程请求' : `已拒绝使用${selectedTool || '此工具'}，继续选择后续方案`],
       }[event.decision || 'answer']
       entry.label = event.decision ? decision[0] : '用户已回应'
       entry.message = event.decision ? decision[1] : event.message || '已收到用户回应'

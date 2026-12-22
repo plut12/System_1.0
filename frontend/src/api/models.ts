@@ -8,6 +8,7 @@ export interface ModelConfig {
   base_url: string; model_name: string; temperature: number; max_tokens: number
   context_window_tokens: number
   has_api_key: boolean; is_enabled: boolean; is_default: boolean
+  feishu_renewal?: { revision: string; members: number; actions: number }
 }
 export interface ModelTestResult {
   ok: boolean; summary: string; latency_ms: number; reply?: string; dimensions?: number

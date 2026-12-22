@@ -16,7 +16,7 @@ def source_key(value):
 
 
 # 证据来自真实成功动作；旧版 arXiv 无关结果、失败及模型自行声明均不能进入证据账本。
-def durable_context(actions):
+def durable_context(actions, *, literature=False):
     evidence, draft, review, parts, latest_document = {}, None, None, [], None
     material_notes, material_sources = [], []
     document_count = 0
@@ -39,10 +39,14 @@ def durable_context(actions):
                 if not key or not entry.get('title'):
                     continue
                 # 后续相同来源不会抹掉首次完整摘要；在账本中保留真实动作出处。
-                if key not in evidence or len(str(entry.get('summary') or '')) > len(evidence[key]['summary']):
+                summary = str(entry.get('summary') or '')
+                limit = 2000 if literature else 650
+                if key not in evidence or len(summary) > len(evidence[key]['summary']):
                     evidence[key] = {'action_id': str(row.id), 'source': result.get('source'),
                         'title': str(entry['title'])[:500], 'url': str(entry['url']),
-                        'summary': str(entry.get('summary') or '')[:650], 'published': entry.get('published')}
+                        'summary': summary[:limit], 'published': entry.get('published')}
+                    if literature:
+                        evidence[key]['summary_truncated'] = len(summary) > limit
         elif row.name == 'save_markdown' and row.result.get('file'):
             content = row.arguments.get('content', '')
             draft = {'action_id': str(row.id), 'file': row.result['file'], 'content': content[:24000],
@@ -88,6 +92,7 @@ def durable_context(actions):
     # 优先保留当前草稿引用的条目；上限独立于近期观察窗口。
     cited = (draft or {}).get('content', '')
     sources = sorted(evidence.values(), key=lambda entry: entry['url'] not in cited)
-    return {'evidence': sources[:40], 'evidence_total': len(sources), 'working_draft': draft,
+    # 文献挖掘需先覆盖后几次的近邻检索，再由上下文构造器按批次抽取。
+    return {'evidence': sources[:64 if literature else 40], 'evidence_total': len(sources), 'working_draft': draft,
             'last_review': review, 'document_parts': parts, 'latest_document': latest_document,
             'file_read_progress': list(file_reads.values()), 'material_sources': material_sources, 'material_notes': material_notes}

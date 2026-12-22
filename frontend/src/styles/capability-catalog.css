@@ -24,6 +24,7 @@
 .capability-categories > button { padding:7px 13px; border:0; border-radius:7px; background:transparent; color:var(--text-muted); font:inherit; font-size:13px; cursor:pointer; }
 .capability-categories > button[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); font-weight:600; }
 .capability-categories > button:hover { background:var(--surface-hover); color:var(--accent); }
+.catalog-recommendation { display:block; margin-top:6px; color:var(--accent); font-size:13px; line-height:1.55; overflow-wrap:anywhere; }
 .capability-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px; }
 .capability-tile { position:relative; display:flex; flex-direction:column; min-width:0; padding:22px; border:1px solid var(--border-soft); border-radius:17px; background:var(--surface); }
 .capability-tile:not(.catalog-detail-tile):hover { border-color:var(--border-accent); background:var(--surface-sunken); }
@@ -41,9 +42,6 @@
 .capability-grid .capability-card { display:flex; align-items:flex-start; gap:13px; width:100%; min-width:0; min-height:64px; padding:0 21px 0 0; text-align:left; border:0; border-radius:0; background:transparent; color:inherit; box-shadow:none; cursor:pointer; font:inherit; }
 .capability-grid .capability-card:hover { background:transparent; box-shadow:none; transform:none; }
 .capability-avatar { display:flex; align-items:center; justify-content:center; flex-shrink:0; width:47px; height:47px; border-radius:14px; color:var(--accent); background:var(--accent-soft); }
-.capability-skills .capability-avatar { color:var(--violet); background:var(--violet-soft); }
-.capability-avatar.drafting { color:var(--success); background:var(--success-soft); }
-.capability-avatar.reviewing { color:var(--warning); background:var(--warning-soft); }
 .capability-tools .capability-avatar { color:var(--accent); background:var(--accent-soft); }
 .capability-avatar.export-pdf { color:var(--danger); background:var(--danger-soft); }
 .capability-card-copy { flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
@@ -71,26 +69,22 @@
 .skill-featured-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
 .skill-featured-card { border-radius:14px; padding:17px 19px; background:var(--surface-sunken); }
 .skill-featured-card .catalog-detail-heading { min-height:0; align-items:center; }
+.skill-featured-card .catalog-detail-heading > svg { flex:none; color:var(--text-muted); }
+.skill-featured-card .capability-card-description { -webkit-line-clamp:1; font-size:13px; }
+.skill-featured-card:hover { border-color:var(--border-accent); background:var(--surface-hover); }
 .skill-featured button .n-button__content { gap:7px; }
 .skill-market-heading { margin:0; font-size:17px; font-weight:650; }
 .skill-market-tabs { flex-wrap:wrap; }
-.skill-market-add .catalog-summon-button { width:27px; }
-.capability-skills:has(.skill-market-add) .catalog-detail-heading strong { padding-inline-end:18px; }
 .skill-market-filters, .skill-market-pages, .skill-market-actions { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
 .skill-market-filters { margin:14px 0 19px; }
 .skill-market-filters select { max-width:210px; }
 .skill-market-pages { justify-content:center; margin-top:22px; }
 .skill-market-pages > span, .skill-market-meta { color:var(--text-muted); font-size:12px; }
-.skill-market-detail { display:grid; gap:12px; color:var(--text-secondary); overflow-wrap:anywhere; }
-.skill-market-detail p, .skill-market-detail ul { margin:0; }
-.skill-market-detail ul { padding-inline-start:20px; }
 .skill-market-preview { display:grid; gap:8px; padding:12px; border:1px solid var(--border-soft); border-radius:10px; }
 .skill-market-preview code { white-space:normal; overflow-wrap:anywhere; }
 .skill-market-actions { justify-content:flex-end; }
-.skill-market-actions a { color:var(--accent); }
 .skill-suite-section:has(h2) { margin-top:20px; }
 .skill-suite-section h2 { margin-bottom:13px; }
-.skill-market-detail ul.skill-suite-members { list-style:none; padding:0; }
 .skill-suite-members li { display:flex; justify-content:space-between; gap:10px; align-items:center; padding:9px 0; border-bottom:1px solid var(--border-soft); }
 .skill-suite-members li > span { font-size:12px; color:var(--text-muted); }
 @media (max-width:760px) { .skill-featured-grid { grid-template-columns:minmax(0,1fr); gap:10px; } }

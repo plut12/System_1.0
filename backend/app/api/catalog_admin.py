@@ -1,7 +1,7 @@
 """提供 Agent 和 Skill 定义的查询、编辑与归档接口，并检查内置管理员身份。"""
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -9,15 +9,65 @@ from app.api.deps import CTX, DB
 from app.core.errors import fail
 from app.models.capability_packages import CapabilityPackage
 from app.models.catalog import Agent, ExpertRelease, Skill, SkillRelease
+from app.modules.agents.bundled_experts import Bundle
 from app.modules.skills import controlled_search
-from app.schemas_catalog import AgentIn, AgentPatch, SkillIn, SkillPatch
+from app.schemas_catalog import AgentIn, AgentPatch, SkillIn, SkillPatch, SkillReleasePreview, SkillReleasePublish
 from app.services.chat_skills import public_scope
 from app.services import definition_catalog as definitions
 from app.services import expert_releases as releases
-from app.services import skill_releases
+from app.services import agent_content, catalog_folders, research_experts, skill_releases
 from app.services.audit import audit
 
 router = APIRouter(prefix='/admin', tags=['智能体与 Skill 管理'])
+
+
+class ResearchChange(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    scope: research_experts.Scope
+    expected_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+@router.get('/research-experts/preview')
+def preview_research_experts(response: Response, db: DB, ctx: CTX, scope: research_experts.Scope = 'pilot'):
+    response.headers['Cache-Control'] = 'no-store'
+    return research_experts.preview(db, ctx, scope)
+
+
+@router.post('/research-experts/drafts')
+def create_research_drafts(body: ResearchChange, request: Request, db: DB, ctx: CTX):
+    return research_experts.apply(db, ctx, request, body.scope, body.expected_digest)
+
+
+@router.post('/research-experts/publish')
+def publish_research_experts(body: ResearchChange, request: Request, db: DB, ctx: CTX):
+    return research_experts.apply(db, ctx, request, body.scope, body.expected_digest, publish=True)
+
+
+class FolderPublish(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    expected_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+@router.get('/expert-bundles/{bundle}/preview')
+def preview_bundle(bundle: Bundle, response: Response, db: DB, ctx: CTX):
+    response.headers['Cache-Control'] = 'no-store'
+    return catalog_folders.preview(db, ctx, bundle=bundle)
+
+
+@router.post('/expert-bundles/{bundle}/publish')
+def publish_bundle(bundle: Bundle, body: FolderPublish, request: Request, db: DB, ctx: CTX):
+    return catalog_folders.publish(db, ctx, request, body.expected_digest, bundle=bundle)
+
+
+@router.get('/catalog-folders/preview')
+def preview_folders(response: Response, db: DB, ctx: CTX):
+    response.headers['Cache-Control'] = 'no-store'
+    return catalog_folders.preview(db, ctx)
+
+
+@router.post('/catalog-folders/publish')
+def publish_folders(body: FolderPublish, request: Request, db: DB, ctx: CTX):
+    return catalog_folders.publish(db, ctx, request, body.expected_digest)
 
 
 # 要求内置管理员身份，按组织、搜索和分页条件查询管理目录。
@@ -31,7 +81,14 @@ def listing(db, ctx, model, kind, page, page_size, q):
         query = query.where(or_(model.name.ilike(f'%{escaped}%', escape='\\'), model.key.ilike(f'%{escaped}%', escape='\\')))
     count = db.scalar(select(func.count()).select_from(query.subquery()))
     items = db.scalars(query.order_by(model.created_at.desc(), model.id).offset((page-1)*page_size).limit(page_size))
-    return {'items': [definitions.public(db, row) for row in items], 'total': count, 'page': page, 'page_size': page_size}
+    result = [definitions.public(db, row) for row in items]
+    if model is Agent and 'skills:manage' in ctx.permissions and any(item['package_id'] for item in result):
+        from app.services.zip_folders import editor_ids
+        managed = editor_ids(db, ctx.org_id, [row['id'] for row in result])
+        for item in result:
+            if item['id'] in managed:
+                item['zip_editor'] = True
+    return {'items': result, 'total': count, 'page': page, 'page_size': page_size}
 
 
 # 统一处理定义新增或更新，权限和预期版本校验交给目录服务。
@@ -76,6 +133,23 @@ def update_agent(ident: UUID, body: AgentPatch, request: Request, db: DB, ctx: C
     return save(db, ctx, request, Agent, 'agents', body, ident)
 
 
+@router.get('/agents/{ident}/content')
+def read_content(ident: UUID, response: Response, db: DB, ctx: CTX):
+    response.headers['Cache-Control'] = 'no-store'
+    return agent_content.read(db, ctx, ident)
+
+
+@router.post('/agents/{ident}/content/preview')
+def preview_content(ident: UUID, body: agent_content.ContentEdit, response: Response, db: DB, ctx: CTX):
+    response.headers['Cache-Control'] = 'no-store'
+    return agent_content.revise(db, ctx, ident, body)
+
+
+@router.patch('/agents/{ident}/content')
+def save_content(ident: UUID, body: agent_content.ContentSave, request: Request, db: DB, ctx: CTX):
+    return agent_content.revise(db, ctx, ident, body, request)
+
+
 # 软归档指定专家，保留定义和历史执行的可追溯性。
 @router.delete('/agents/{ident}')
 def delete_agent(ident: UUID, request: Request, db: DB, ctx: CTX, expected_version: int = Query(..., ge=1)):
@@ -111,20 +185,29 @@ def list_releases(ident: UUID, db: DB, ctx: CTX, page: int = Query(1, ge=1, le=1
     row = definitions.own(db, Agent, ctx.org_id, ident)
     versions = db.scalars(select(ExpertRelease).where(ExpertRelease.org_id == ctx.org_id,
         ExpertRelease.agent_id == row.id).order_by(ExpertRelease.release_no.desc()).offset((page - 1) * 20).limit(20))
-    return {'items': [releases.history_item(version, row) for version in versions], 'current_release_id': row.published_release_id}
+    items = [releases.history_item(version, row) for version in versions]
+    current = next((item for item in items if item['is_current']), None)
+    if row.published_release_id and not current:
+        current = releases.history_item(releases.own(db, row, row.published_release_id), row)
+    return {'items': items, 'current_release': current, 'current_release_id': row.published_release_id,
+            'publish_block_reason': releases.publish_block_reason(db, row)}
 
 
 @router.post('/agents/{ident}/releases/preview')
 def preview_release(ident: UUID, body: ReleasePreview, db: DB, ctx: CTX):
     from app.modules.agents.loop_tools import TOOL_DESCRIPTIONS
+    from app.modules.agents.project_checks import MANAGED_TOOLS
     definitions.require_admin(db, ctx, 'agents')
     row = definitions.own(db, Agent, ctx.org_id, ident)
+    releases.require_manual_release(db, row)
     snapshot = releases.draft(db, row, body.expected_version, body.tool_keys,
                               member_release_ids=body.member_release_ids, team_execution=body.team_execution)
     profile = snapshot['profile']
+    from app.services.integration_access import expert_options
+    external = {} if snapshot['card']['expert_type'] == 'team' else expert_options(db, ctx.org_id)
     return {'expected_dependency_digest': releases.digest(snapshot), 'tool_keys': profile['tool_keys'],
-            'tool_options': [{'key': key, 'description': description} for key, description in TOOL_DESCRIPTIONS.items()
-                             if key != 'delegate_team'],
+            'tool_options': [{'key': key, 'description': description} for key, description in {**TOOL_DESCRIPTIONS, **external}.items()
+                              if key not in {'delegate_team', 'research_rate', *MANAGED_TOOLS}],
             'skills': [{k: skill[k] for k in ('key', 'name', 'version')} for skill in profile['skills']],
             'expert_type': snapshot['card']['expert_type'], 'source_kind': snapshot['card']['source_kind'],
             'members': snapshot['card']['members'], 'member_release_ids': snapshot['member_release_ids'],
@@ -137,6 +220,7 @@ def publish_release(ident: UUID, body: ReleasePublish, request: Request, db: DB,
     definitions.require_admin(db, ctx, 'agents')
     releases.lock_agent(db, ctx.org_id, ident)
     row = definitions.own(db, Agent, ctx.org_id, ident, lock=True)
+    releases.require_manual_release(db, row)
     release, created = releases.publish(db, row, ctx.member.id, body.expected_version, body.tool_keys, body.client_request_id,
                                         body.expected_dependency_digest, member_release_ids=body.member_release_ids,
                                         team_execution=body.team_execution)
@@ -217,11 +301,6 @@ def delete_skill(ident: UUID, request: Request, db: DB, ctx: CTX, expected_versi
     return archive(db, ctx, request, Skill, 'skills', ident, expected_version)
 
 
-class SkillReleasePreview(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    expected_version: int = Field(ge=1)
-
-
 @router.post('/skills/{ident}/adapters/controlled-search')
 def configure_controlled_search(ident: UUID, body: SkillReleasePreview, request: Request, db: DB, ctx: CTX):
     row = skill_releases.target(db, ctx, ident, lock=True)
@@ -235,12 +314,6 @@ def configure_controlled_search(ident: UUID, body: SkillReleasePreview, request:
     audit(db, ctx, request, 'skills.adapter.configured', 'skill', ident,
           {'adapter': controlled_search.ADAPTER, 'version': row.version, 'package_sha256': package.sha256})
     return definitions.public(db, row)
-
-
-class SkillReleasePublish(SkillReleasePreview):
-    expected_active_release_id: UUID | None
-    expected_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
-    client_request_id: UUID
 
 
 class SkillReleaseActivation(BaseModel):

@@ -1,0 +1,64 @@
+{
+  "name": "project-proposal",
+  "version": "1.1.0",
+  "description": "Draft research project proposals from the applicable call and evidence, checking requirements and submission attachments.",
+  "agents": [
+    "./agents/project-proposal.md"
+  ],
+  "skills": [
+    "./skills/proposal-alignment"
+  ],
+  "expertType": "agent",
+  "agentName": "project-proposal",
+  "displayName": {
+    "zh": "项目申报书撰写专家",
+    "en": "Project Proposal Specialist"
+  },
+  "profession": {
+    "zh": "项目申报书撰写专家",
+    "en": "Project Proposal Specialist"
+  },
+  "displayDescription": {
+    "zh": "对照当批指南与模板起草科研项目申报工作稿，定位每项要求和证明材料，核对附件、预算依据及待确认事项。",
+    "en": "Draft research project proposals from the applicable call and evidence, checking requirements and submission attachments."
+  },
+  "categoryId": "15-Education",
+  "defaultInitPrompt": {
+    "zh": "请按本批指南编制内部申报稿，附条款响应表，标清已有实绩、拟议目标和待补材料。",
+    "en": "Prepare a working proposal and requirement matrix distinguishing past results, planned targets and missing evidence."
+  },
+  "plugin": "project-proposal",
+  "tags": [
+    {
+      "zh": "项目申报",
+      "en": "Project proposals"
+    },
+    {
+      "zh": "材料核查",
+      "en": "Evidence checks"
+    },
+    {
+      "zh": "条款响应",
+      "en": "Requirement mapping"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请按本批指南编制内部申报稿，附条款响应表，标清已有实绩、拟议目标和待补材料。",
+      "en": "Prepare a working proposal and requirement matrix distinguishing past results, planned targets and missing evidence."
+    },
+    {
+      "zh": "核对这份稿的试验记录是不是已确认随附，并定位拟议指标和报价出处。",
+      "en": "Check which records are in the submission and locate the proposed targets and quotations."
+    },
+    {
+      "zh": "按这份指南逐项核对申报书及附件，列出草稿位置、已留存证明和待核随件。",
+      "en": "Check the proposal and attachments against this call, locating draft sections and evidence to confirm."
+    }
+  ],
+  "author": {
+    "name": "Haigong Workspace",
+    "email": "experts@haigong.invalid"
+  },
+  "avatar": "avatars/project-proposal.png"
+}

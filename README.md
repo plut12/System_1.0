@@ -1,5 +1,13 @@
 # 海工智能工作台 System_1.0
 
+## 2026-12-22 源码更新
+
+本分支同步海工智能工作台最新源码。数据库迁移头为 `u41c10000016`。本次包含能力目录分组和布局版本、组织目录同步与 ZIP 来源专家编辑、科研项目申报专家源码、创新点挖掘及文献精读任务运行更新。
+
+Linux 生产部署模板位于 [deploy/sandbox](deploy/sandbox/README.md)。首次构建可运行 `python scripts/install_lark_cli.py` 校验并准备 Linux CLI。Windows 本机开发入口为 `python run.py`。
+
+以下记录保留历史版本的功能说明。获取代码的命令指向当前分支。
+
 本仓库的 `main` 为 1.0 核心版，包含前后端源码、数据库迁移、桌面目录连接器、专家原包、内置技能和公开评测集。
 
 ## 2026-12-12 更新 · v1.0.1
@@ -23,11 +31,11 @@
 在存放项目的父目录执行以下命令。
 
 ```powershell
-git clone --branch v1.0.1 https://github.com/plut12/System_1.0.git System_1.0-v1.0.1
-Set-Location .\System_1.0-v1.0.1
+git clone --branch codex/migration-20261222 https://github.com/plut12/System_1.0.git System_1.0-migration
+Set-Location .\System_1.0-migration
 ```
 
-此命令检出固定版本 `v1.0.1`。要升级到新版，请先备份数据与配置，在独立目录检出目标版本，再按该版本的文档迁移。
+此分支保留迁移时的源码快照。使用独立目录和配置运行，升级前请备份数据。
 
 ## 首次配置与启动
 

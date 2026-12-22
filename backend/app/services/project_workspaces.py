@@ -266,7 +266,7 @@ def remove_entry(db, space, ident):
     entry.removed_at = datetime.now(UTC)
 
 
-def publish_file(db, workspace_id, asset, conversation_id, message_id, publication_key):
+def publish_file(db, workspace_id, asset, conversation_id, message_id, publication_key, *, sandbox_delivery=None):
     if not workspace_id:
         return None
     if not publication_key or asset.status != 'ready' or asset.custodian_kb_id:
@@ -288,5 +288,5 @@ def publish_file(db, workspace_id, asset, conversation_id, message_id, publicati
     entry = add_entry(db, space, None, name, asset=asset, source_kind='artifact', conversation_id=conversation_id,
                       message_id=message_id, publication_key=publication_key)
     from app.services.connector_transfers import queue_artifact
-    queue_artifact(db, space, entry, asset)
+    queue_artifact(db, space, entry, asset, sandbox_delivery=sandbox_delivery)
     return entry

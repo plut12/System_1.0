@@ -12,6 +12,15 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ROOT / ".env", extra="ignore", env_file_encoding="utf-8")
     app_name: str = "海工智能工作台"
     environment: str = "development"
+    # 只由部署环境设置。管理接口始终在其下按已登录组织 UUID 取目录。
+    catalog_folders_root: str = str(ROOT / 'catalog-folders')
+    # 本机 Docker 可为单个组织配置可复制的 Windows 宿主路径。仅用于显示。
+    catalog_folders_host_directory: str = ''
+    # Only the API can read the organization-pinned plugins mount. Writing uses a private Unix socket.
+    zip_folders_org: str = ''
+    zip_folders_plugins: str = ''
+    zip_folders_host_plugins: str = ''
+    zip_folders_socket: str = ''
     database_url: str
     migration_database_url: str = ""
     jwt_secret: str = Field(min_length=32)
@@ -55,14 +64,38 @@ class Settings(BaseSettings):
     agent_coordinator_execution_tokens: int = Field(default=1536, ge=256, le=8192)
     agent_coordinator_review_tokens: int = Field(default=2048, ge=256, le=8192)
     agent_coordinator_recovery_tokens: int = Field(default=4096, ge=256, le=8192)
+    agent_novelty_coordinator_timeout_seconds: float = Field(default=270, ge=5, le=600)
     academic_run_timeout_seconds: float = Field(default=1800, ge=60, le=7200)
     document_cjk_font_path: str = ''
     sandbox_runner_url: str = ''
-    sandbox_runner_token: str = ''
+    sandbox_runner_token: str = Field(default='', repr=False)
+    sandbox_runner_token_file: str = ''
+    sandbox_runner_ledger_id: str = ''
+    sandbox_production: bool = False
+    sandbox_accept_new: bool | None = None
     sandbox_runner_image: str = ''
     sandbox_runner_ca: str = ''
     sandbox_runner_client_cert: str = ''
     sandbox_runner_client_key: str = ''
+    # Additional rollout gates. The organization switch and role checks still apply.
+    sandbox_allow_projects: bool = False
+    sandbox_allow_devices: bool = False
+    # Independent identity, endpoint and model allowlist for offline programming.
+    sandbox_code_accept_new: bool = False
+    sandbox_code_desktop_engine: str = ''
+    sandbox_code_desktop_org: str = ''
+    sandbox_code_desktop_role: str = ''
+    sandbox_code_desktop_model: str = ''
+    sandbox_code_emergency_stop: bool = False
+    sandbox_code_model_urls: list[str] = []
+    sandbox_code_url: str = ''
+    sandbox_code_image: str = ''
+    sandbox_code_ledger_id: str = ''
+    sandbox_code_ca: str = ''
+    sandbox_code_client_cert: str = ''
+    sandbox_code_client_key: str = ''
+    sandbox_code_token_file: str = ''
+    sandbox_code_token: str = Field(default='', repr=False)
     memory_model_timeout_seconds: float = Field(default=30, ge=1, le=120)
     memory_retrieval_budget_seconds: float = Field(default=.8, ge=.05, le=3)
     memory_recent_turns: int = Field(default=10, ge=2, le=30)
@@ -87,7 +120,17 @@ class Settings(BaseSettings):
     # 在生产环境强制安全配置要求，防止开发用 Cookie 设置被带入部署。
     @model_validator(mode="after")
     def check_production(self):
-        if self.environment == "production" and not self.cookie_secure:
+        desktop = self.environment == 'desktop'
+        pins = (self.sandbox_code_desktop_engine, self.sandbox_code_desktop_org,
+                self.sandbox_code_desktop_role, self.sandbox_code_desktop_model)
+        if desktop or any(pins):
+            from uuid import UUID
+            if (not desktop or not all(pins) or not self.sandbox_production or not self.cookie_secure
+                    or self.local_desktop_enabled or any(str(UUID(x)) != x for x in pins[1:])
+                    or self.sandbox_code_url != 'https://code.haigong.internal:18186'
+                    or self.sandbox_code_model_urls != ['http://host.docker.internal:11434']):
+                raise ValueError('Invalid workstation code deployment')
+        if self.environment.strip().lower() in {"production", "prod"} and not self.cookie_secure:
             raise ValueError("生产环境必须启用 COOKIE_SECURE")
         return self
 

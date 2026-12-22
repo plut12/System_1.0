@@ -1,0 +1,69 @@
+{
+  "name": "project-mandate",
+  "version": "1.1.0",
+  "description": "Prepare project mandates from approval records and effective changes, with traceable milestones, budgets and acceptance measures.",
+  "agents": [
+    "./agents/project-mandate.md"
+  ],
+  "skills": [
+    "./skills/manuscript-plan",
+    "./skills/manuscript-draft",
+    "./skills/manuscript-review",
+    "./skills/project-source-check",
+    "./skills/mandate-map",
+    "./skills/target-spec"
+  ],
+  "expertType": "agent",
+  "agentName": "project-mandate",
+  "displayName": {
+    "zh": "任务书撰写专家",
+    "en": "Project Mandate Specialist"
+  },
+  "profession": {
+    "zh": "任务书撰写专家",
+    "en": "Project Mandate Specialist"
+  },
+  "displayDescription": {
+    "zh": "依据生效批复、合同与变更编制任务书和指标验收表，追溯每项承诺的批准值、责任人、里程碑与证明材料。",
+    "en": "Prepare project mandates from approval records and effective changes, with traceable milestones, budgets and acceptance measures."
+  },
+  "categoryId": "10-ProjectQuality",
+  "defaultInitPrompt": {
+    "zh": "请对照获批申报书和批复编制任务书送审稿，保留考核指标的比较符、单位和出处。",
+    "en": "Prepare a mandate from the approved version with traceable acceptance thresholds."
+  },
+  "plugin": "project-mandate",
+  "tags": [
+    {
+      "zh": "项目任务书",
+      "en": "Project mandates"
+    },
+    {
+      "zh": "验收指标",
+      "en": "Acceptance indicators"
+    },
+    {
+      "zh": "变更跟踪",
+      "en": "Change tracking"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请对照获批申报书和批复编制任务书送审稿，保留考核指标的比较符、单位和出处。",
+      "en": "Prepare a mandate from the approved version with traceable acceptance thresholds."
+    },
+    {
+      "zh": "请核对现行任务、获批金额及拟变更事项，指出可以进入本期有效基线的字段。",
+      "en": "Identify which approved changes modify the current delivery and budget baselines."
+    },
+    {
+      "zh": "按批准版本和生效变更形成任务清单及验收指标表，保留比较符、单位和核验依据。",
+      "en": "Map the approved baseline and effective changes to tasks and acceptance measures with operators, units, and evidence."
+    }
+  ],
+  "author": {
+    "name": "Haigong Workspace",
+    "email": "experts@haigong.invalid"
+  },
+  "avatar": "avatars/project-mandate.png"
+}

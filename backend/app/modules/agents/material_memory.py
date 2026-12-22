@@ -53,6 +53,16 @@ def freeze_note(db, run, values: dict) -> dict:
     entry = attachment_entry(row) if row else None
     quote = values['quote']
     if not entry or not quote.strip() or not values['finding'].strip() or quote not in entry['excerpt']:
+        from app.modules.agents.research_coverage import eligible as research_attachment_task
+        # 无效笔记仍然拒绝。五位文件版专家可在原任务的有限纠错轮次中重新选择合法来源。
+        if research_attachment_task(getattr(run, 'request', None) or {}):
+            if not entry:
+                reason = 'source_action_id 须从本任务成功的 read_file 观察复制外层 id，不能使用 file_id 或笔记编号。'
+            elif not values['finding'].strip():
+                reason = '请在 finding 中填写对原文的解读。'
+            else:
+                reason = 'quote 未逐字匹配所选读件。仅复制该次 content 中一段连续短原文，保留空格和标点，不拼接。'
+            raise ModelCallError('TASK_TOOL_ARGUMENTS', reason + '如已看不到原文请定向回读。未核实的内容保留待核。')
         raise ModelCallError('TASK_SOURCE_UNAVAILABLE', '材料笔记必须引用本任务成功读取的真实原文')
     validate_entries(db, run, [entry])
     start = entry['offset'] + entry['excerpt'].index(quote)

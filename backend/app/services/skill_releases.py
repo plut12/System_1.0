@@ -12,7 +12,7 @@ from app.core.errors import fail
 from app.integrations.models import ModelCallError
 from app.models.capability_packages import CapabilityPackage
 from app.models.catalog import Skill, SkillRelease
-from app.modules.skills import controlled_search
+from app.modules.skills import controlled_search, folder_release
 from app.modules.skills.contracts_runtime import SkillRuntime, valid_path, validate_schema
 from app.services import chat_skills, definition_catalog
 
@@ -49,7 +49,12 @@ def history_item(row: SkillRelease, skill: Skill) -> dict:
 
 
 def snapshot(row: SkillRelease) -> dict:
-    return {**{key: value for key, value in row.snapshot.items() if key not in {'_resource_bodies', 'previous_release_id'}},
+    hidden = {'_resource_bodies', 'previous_release_id', '_catalog_folder'}
+    if row.snapshot.get('_catalog_folder', {}).get('skill_package'):
+        # 长规程原文只保留在发布版本中，任务按分段清单读取。
+        hidden.add('definition_instructions')
+    return {**{key: value for key, value in row.snapshot.items()
+               if key not in hidden},
             'release_id': str(row.id), 'release_no': row.release_no, 'sha256': row.content_sha256}
 
 
@@ -135,7 +140,7 @@ def check_runtime_policy(db, org_id, runtime):
         fail(409, error.code, error.message)
 
 
-def draft(db, skill, expected_version):
+def draft(db, skill, expected_version, *, folder_source: dict | None = None):
     if skill.version != expected_version:
         fail(409, 'DEFINITION_CHANGED', '技能草稿已修改，请重新预览')
     config = _runtime(skill)
@@ -144,7 +149,14 @@ def draft(db, skill, expected_version):
             config and (not definition_catalog.package_ready(skill) or not skill.instructions.strip())):
         fail(422, 'SKILL_RELEASE_UNSUPPORTED', support['chat_unavailable_reason'] or '实现包依赖或技能规程不可用')
     package = db.get(CapabilityPackage, skill.package_id) if skill.package_id else None
-    data = (chat_skills.freeze(skill) if not config else {**chat_skills.metadata(skill),
+    folder_bundle = (folder_source or {}).get('skill_package')
+    prepared = None
+    if folder_bundle and (not package or package.org_id != skill.org_id or package.kind != 'skill'
+            or not package.manifest.get('_haigong_import', {}).get('folder_entry')
+            or folder_bundle != {'id': str(package.id), 'name': skill.source_name}
+            or package.sha256 != folder_source['digest'] or config or skill.tool_names):
+        fail(409, 'CATALOG_FOLDER_CHANGED', '技能来源或执行配置已改变，请重新预览')
+    data = (chat_skills.freeze(skill) if not config and not folder_bundle else {**chat_skills.metadata(skill),
         'instructions': skill.instructions.strip(), 'required_permissions': list(skill.required_permissions)})
     data.pop('sha256', None)
     data['definition_instructions'] = skill.instructions.strip()
@@ -156,14 +168,24 @@ def draft(db, skill, expected_version):
         fields = source.get('source_runtime')
         if fields is None:
             fields, _ = frontmatter(package.files.get(source.get('source_path', 'SKILL.md'), ''))
-        adapted_search = controlled_search.release_adapter(package, skill, fields, config)
-        if not supports_source(fields, config) and not adapted_search:
-            fail(422, 'SKILL_RELEASE_UNSUPPORTED', '源包需要尚未接入的运行能力')
+        if folder_bundle:
+            # 目录声明只描述来源。服务器按冻结文本生成只读工具清单，忽略源工具授权。
+            prepared = folder_release.plan(data['definition_instructions'], fields, package.files)
+            if prepared.blockers:
+                fail(422, 'SKILL_RELEASE_UNSUPPORTED', prepared.blockers[0])
+            config = prepared.runtime()
+            data.update(instructions=prepared.instructions, package_sha256=package.sha256,
+                        has_icon=package.manifest['_haigong_import'].get('has_avatar', False))
+        else:
+            adapted_search = controlled_search.release_adapter(package, skill, fields, config)
+            if not supports_source(fields, config) and not adapted_search:
+                fail(422, 'SKILL_RELEASE_UNSUPPORTED', '源包需要尚未接入的运行能力')
         data['source_version'] = package.version
         data['examples'] = chat_skills.examples(package, skill.source_name)
     if config:
         from app.modules.agents.loop_tools import TOOL_PERMISSIONS
-        index, resource_bodies = _resources(skill, package, source, config.resources)
+        index, resource_bodies = ((prepared.index, {}) if prepared
+                                  else _resources(skill, package, source, config.resources))
         runtime = config.model_dump(mode='json', exclude_none=True)
         runtime.update(input_schema=skill.input_schema, output_schema=skill.output_schema)
         if adapted_search:
@@ -179,7 +201,7 @@ def draft(db, skill, expected_version):
         data.update(runtime=runtime, resource_index=index, _resource_bodies=resource_bodies,
                     required_permissions=sorted(required), chat_available=config.mode == 'tool_guided',
                     chat_unavailable_reason=None if config.mode == 'tool_guided' else '此技能随专家或文稿阶段使用')
-    else:
+    elif not prepared:
         references = chat_skills.markdown_references(data)
         if len(data['instructions']) + len(references) > 32000:
             fail(422, 'SKILL_RELEASE_BUDGET', '技能规程及必读资料超过问答技能的发布上限')
@@ -190,6 +212,8 @@ def draft(db, skill, expected_version):
         from app.modules.skills.discovery import release_config
 
         data['discovery'] = release_config(db, skill, config)
+    if folder_source is not None:
+        data['_catalog_folder'] = folder_source
     checksum = hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     return data, checksum
 
@@ -207,6 +231,11 @@ def resource(db, org_id, saved, path: str) -> dict:
     if release.package_id:
         package = db.get(CapabilityPackage, release.package_id)
         content = package.files.get(entry['archive_path']) if package and package.org_id == org_id else None
+        if isinstance(content, str) and 'start' in entry:
+            # 正文分段以去除文档头后的原文为准，其余分段均按原文件的字符偏移读取。
+            if entry['archive_path'] == 'SKILL.md':
+                content = release.snapshot['definition_instructions']
+            content = content[entry['start']:entry['end']]
     else:
         content = release.snapshot.get('_resource_bodies', {}).get(path)
     if not isinstance(content, str):
@@ -218,7 +247,7 @@ def resource(db, org_id, saved, path: str) -> dict:
         'content': content, 'release_id': str(release.id)}
 
 
-def publish(db, skill, member, body):
+def publish(db, skill, member, body, *, folder_source: dict | None = None):
     rows = select(SkillRelease).where(SkillRelease.org_id == skill.org_id, SkillRelease.skill_id == skill.id)
     prior = db.scalar(rows.where(SkillRelease.request_id == body.client_request_id))
     if prior:
@@ -228,7 +257,7 @@ def publish(db, skill, member, body):
             fail(409, 'SKILL_RELEASE_REQUEST_CONFLICT', '发布请求号已用于其他请求')
         return prior, False
     check_current(skill, body.expected_active_release_id)
-    data, checksum = draft(db, skill, body.expected_version)
+    data, checksum = draft(db, skill, body.expected_version, folder_source=folder_source)
     if checksum != body.expected_digest:
         fail(409, 'SKILL_RELEASE_PREVIEW_CHANGED', '技能内容已变化，请重新预览')
     sequence = db.scalar(rows.with_only_columns(func.max(SkillRelease.release_no)))

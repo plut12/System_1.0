@@ -19,6 +19,7 @@ export interface ChatModel {
   id: string; name: string; model_name: string; provider: 'ollama' | 'api'; is_default: boolean; is_available: boolean
 }
 export interface Attachment {
+  sha256?: string
   workspace_source_id?: string
   workspace_entry_id?: string
   workspace_source_name?: string
@@ -38,6 +39,7 @@ export interface ChatSkill {
   id: string; key: string; name: string; description: string; version: number; stage: string
   chat_available: boolean; chat_unavailable_reason: string | null
   release_id?: string; release_no?: number; source?: 'builtin' | 'package' | 'native'; source_version?: string | null
+  has_icon?: boolean
   usage_modes?: ChatMode[]
   runtime?: SkillRuntime
 }
@@ -61,6 +63,7 @@ export interface ChatMessage extends Partial<MessageFeedback> {
   status: 'complete' | 'streaming' | 'cancelled' | 'failed'; reply_to_id?: string | null
   run?: { capability?: { name: string; workspace_id?: string }; workspace_request?: boolean; source_conversation_id?: string; agent_key?: string; agent_run_id?: string; academic_project_id?: string; academic_command?: string; task_run_id?: string; model_name?: string; model_label?: string; provider?: string; latency_ms?: number; first_content_ms?: number
     file_unavailable?: boolean; knowledge_unavailable?: boolean
+    integration?: { id: string; service: string; action: string; mode?: 'live'; resource?: string }
     file_sources?: { coverage: { file_id: string; name: string; size_bytes: number; selected: number; total: number; ranges?: { page: number | null; locator: string; offset: number; length: number }[] }[]; citations: AskFileCitation[] }
     permission_snapshot?: PermissionSnapshot
     mode?: AppliedMode; skill?: AppliedSkill; rag?: RagContext; retrieval_status?: string; phase?: { key: string; message: string }; error_code?: string; error_message?: string; finish_reason?: string; diagnostics?: { generation_ms?: number; output_tokens?: number }; memory?: ContextMemory }

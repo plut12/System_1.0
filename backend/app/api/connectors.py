@@ -44,10 +44,16 @@ class Manifest(Payload):
 class Receipt(Version):
     relative_path: DatabaseText = Field(min_length=1, max_length=2048)
     status: Literal['synced', 'conflict']
+    job_id: UUID | None = None
+    size_bytes: int | None = Field(default=None, ge=0)
 
 
 class Failure(Payload):
-    code: Literal['SOURCE_CHANGED','SOURCE_MISSING','LOCAL_IO','UNSAFE_PATH']
+    code: Literal['SOURCE_CHANGED','SOURCE_MISSING','LOCAL_IO','UNSAFE_PATH','DELIVERY_UNCERTAIN','DELIVERY_PREPARE_FAILED']
+
+
+def supports_create_only(request):
+    return any(token.strip() == 'create_only_v2' for token in request.headers.get('X-Haigong-Connector-Capabilities', '').split(','))
 
 
 def user_space(db, ctx, wid, *, write=False, lock=False, active=False):
@@ -94,6 +100,20 @@ def writes(workspace_id: UUID, db: DB, ctx: CTX, page: int = Query(1, ge=1), pag
     return transfers.list_writes(db, user_space(db, ctx, workspace_id), page, page_size)
 
 
+@router.post('/task-runs/{run_id}/sandbox/delivery/{job_id}/retry')
+def retry_delivery(run_id: UUID, job_id: UUID, body: Version, request: Request, db: DB, ctx: CTX):
+    from app.services import task_runs
+    from app.services.authorization import fresh_actor
+
+    ctx = fresh_actor(db, ctx, 'chat:use', shared=True)
+    require(ctx, 'files:read')
+    require(ctx, 'files:write')
+    run = task_runs.own(db, ctx.org_id, ctx.member.id, run_id)
+    transfers.retry_delivery(db, run, job_id, body.sha256)
+    audit(db, ctx, request, 'sandbox.delivery.retry', 'connector_job', job_id, {'run_id': str(run_id)})
+    return task_runs.public(db, run)
+
+
 def device(db, authorization):
     kind, _, token = (authorization or '').partition(' ')
     if kind.lower() != 'bearer':
@@ -102,8 +122,8 @@ def device(db, authorization):
 
 
 @router.post(D + '/pair')
-def pair(body: Pair, db: DB):
-    return service.pair(db, body)
+def pair(body: Pair, db: DB, request: Request):
+    return service.pair(db, body, create_only=supports_create_only(request))
 
 
 @router.put(D + '/manifest')
@@ -112,8 +132,8 @@ def manifest(body: Manifest, db: DB, authorization: str | None = Header(None)):
 
 
 @router.post(D + '/poll')
-def poll(db: DB, authorization: str | None = Header(None)):
-    return transfers.poll(db, device(db, authorization))
+def poll(db: DB, request: Request, authorization: str | None = Header(None)):
+    return transfers.poll(db, device(db, authorization), create_only=supports_create_only(request))
 
 
 @router.put(D + '/jobs/{job_id}/content')
@@ -123,19 +143,19 @@ def receive(job_id: UUID, file: UploadFile, db: DB, authorization: str | None = 
 
 
 @router.get(D + '/jobs/{job_id}/content')
-def download(job_id: UUID, db: DB, authorization: str | None = Header(None)):
+def download(job_id: UUID, db: DB, request: Request, authorization: str | None = Header(None)):
     b = device(db, authorization)
-    content = transfers.read_output(db, b, transfers.get_job(db, b, job_id, 'write'))
+    content = transfers.read_output(db, b, transfers.get_job(db, b, job_id, 'write', create_only=supports_create_only(request)))
     return Response(content, media_type='application/octet-stream')
 
 
 @router.post(D + '/jobs/{job_id}/ack')
-def ack(job_id: UUID, body: Receipt, db: DB, authorization: str | None = Header(None)):
+def ack(job_id: UUID, body: Receipt, db: DB, request: Request, authorization: str | None = Header(None)):
     b = device(db, authorization)
-    return transfers.confirm_write(db, b, transfers.get_job(db, b, job_id, 'write'), body)
+    return transfers.confirm_write(db, b, transfers.get_job(db, b, job_id, 'write', create_only=supports_create_only(request)), body)
 
 
 @router.post(D + '/jobs/{job_id}/fail')
-def failed(job_id: UUID, body: Failure, db: DB, authorization: str | None = Header(None)):
+def failed(job_id: UUID, body: Failure, db: DB, request: Request, authorization: str | None = Header(None)):
     b = device(db, authorization)
-    return transfers.failed(db, b, transfers.get_job(db, b, job_id), body.code)
+    return transfers.failed(db, b, transfers.get_job(db, b, job_id, create_only=supports_create_only(request)), body.code)

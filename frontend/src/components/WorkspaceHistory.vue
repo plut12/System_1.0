@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronRight, FolderPlus, Maximize2, Minimize2 } from 'lucide-vue-next'
+import { ArchiveRestore, ChevronRight, FolderPlus, Maximize2, Minimize2 } from 'lucide-vue-next'
 import { NButton, NInput, NModal, NTooltip, useMessage } from 'naive-ui'
 import { useAuth } from '../stores/auth'
 import { useConversations } from '../stores/conversations'
@@ -144,11 +144,18 @@ async function create(id: string) {
     <template v-if="editing?.action === 'rename'">
       <NInput v-model:value="name" autofocus maxlength="255" :input-props="{ 'aria-label': '空间名称' }"
         :disabled="saving" @keydown.enter="!$event.isComposing && save()" />
-      <p>仅修改空间显示名称，原文件夹路径保持不变。</p>
+      <p class="ws-edit-hint">仅修改空间显示名称，原文件夹路径保持不变。</p>
     </template>
-    <p v-else-if="editing">移除后，“{{ editing.space.name }}”将归档为只读空间。已发送的会话会出现在任务列表中，本地文件会保留。可在“选择工作空间”的已归档列表中恢复。</p>
+    <div v-else-if="editing" class="ws-remove">
+      <p>移除后，“<strong>{{ editing.space.name }}</strong>”<span>将归档为只读空间。</span></p>
+      <p>已发送的会话会出现在任务列表中，<span>本地文件会保留。</span></p>
+      <div class="ws-edit-hint ws-restore-hint">
+        <ArchiveRestore :size="16" aria-hidden="true" />
+        可在“选择工作空间”的已归档列表中恢复。
+      </div>
+    </div>
     <template #footer>
-      <div class="ws-actions">
+      <div class="ws-modal-actions">
         <NButton :disabled="saving" @click="editing = undefined">取消</NButton>
         <NButton type="primary" :loading="saving" :disabled="editing?.action === 'rename' && !name.trim()" @click="save">
           {{ editing?.action === 'rename' ? '保存' : '移除' }}
@@ -180,4 +187,15 @@ async function create(id: string) {
   .ws-heading-action { width: 42px; height: 42px; }
 }
 .ws-history-chats { margin: 0 0 5px 17px; padding-left: 4px; border-left: 1px solid var(--border-soft); }
+.ws-remove { line-height: 1.7; overflow-wrap: anywhere; }
+.ws-remove p { margin: 0; }
+.ws-remove p + p { margin-top: 6px; }
+.ws-remove span { display: inline-block; }
+.ws-remove strong { color: var(--text-primary); font-weight: 600; }
+.ws-edit-hint { margin: 12px 0 0; color: var(--text-muted); font-size: 13px; }
+.ws-restore-hint {
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px;
+  border-radius: 8px; background: var(--surface-sunken);
+}
+.ws-restore-hint svg { flex: none; margin-top: 3px; }
 </style>

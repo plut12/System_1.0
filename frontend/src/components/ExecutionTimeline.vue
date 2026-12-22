@@ -42,6 +42,12 @@ const hasDetail = (step: ExecutionStep) => !!step.content || !!step.input && Obj
           <span class="execution-step-marker"><component :is="icon(step.state)" :class="{ 'execution-spin': step.state === 'running' }" :size="14" aria-hidden="true" /></span>
           <div class="execution-step-main"><div class="execution-step-heading"><strong>{{ step.title }}</strong><span>{{ executionLabels[step.state] }}</span></div>
             <p v-if="step.description" class="execution-description">{{ step.description }}</p>
+            <ul v-if="step.sources?.length" class="execution-sources">
+              <li v-for="source in step.sources" :key="source.href">
+                <a :href="source.href" target="_blank" rel="noopener noreferrer">{{ source.title }}</a>
+                <span v-if="source.note">{{ source.note }}</span>
+              </li>
+            </ul>
             <details v-if="hasDetail(step)" class="execution-detail"><summary>查看详情</summary>
               <div v-if="step.input && Object.keys(step.input).length" class="execution-payload"><h5>调用参数</h5><pre>{{ JSON.stringify(step.input, null, 2) }}</pre></div>
               <div v-if="step.content" class="execution-payload"><h5>执行结果</h5><MarkdownReply :content="step.content" /></div>
@@ -59,6 +65,10 @@ const hasDetail = (step: ExecutionStep) => !!step.content || !!step.input && Obj
 </template>
 
 <style scoped>
+.execution-sources{margin:6px 0 0;padding:0;list-style:none;font-size:12px;overflow-wrap:anywhere}
+.execution-sources li+li{margin-top:5px}
+.execution-sources a{color:var(--accent);text-underline-offset:2px}
+.execution-sources span{margin-inline-start:8px;color:var(--text-muted)}
 .execution-timeline{border:1px solid var(--border-soft);border-radius:11px;background:var(--surface-sunken);margin:10px 0 20px;min-width:0;color:var(--text-secondary);overflow:hidden}
 .execution-header{display:flex;align-items:center;gap:6px;min-width:0;padding-right:8px}.execution-toggle{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:13px 14px;border:0;background:none;text-align:left;cursor:pointer;color:inherit;font:inherit}
 .execution-status-icon{flex-shrink:0;color:var(--text-muted)}.execution-running .execution-status-icon,.execution-waiting .execution-status-icon{color:var(--accent)}.execution-completed .execution-status-icon{color:var(--success)}.execution-failed .execution-status-icon{color:var(--danger)}

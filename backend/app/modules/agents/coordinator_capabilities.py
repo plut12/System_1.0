@@ -49,7 +49,7 @@ def eligible_tools(state: dict, tools: list[dict]) -> list[dict]:
 def project_tools(snapshot: dict) -> tuple[list[dict], list[dict]]:
     state = snapshot['state']
     tools = eligible_tools(state, snapshot['tools'])
-    if snapshot['request'].get('_selection', {}).get('action') == 'skill_workflow':
+    if snapshot['request'].get('connector') or snapshot['request'].get('_selection', {}).get('action') == 'skill_workflow':
         return tools, []
     current = next((item['id'] for item in state.get('tasks', []) if item['status'] != 'completed'), None)
     focus = state.get('_tool_focus', {})

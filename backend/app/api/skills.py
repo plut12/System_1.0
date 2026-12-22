@@ -2,7 +2,8 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
+from sqlalchemy import select
 from app.api.deps import CTX, DB, require
 from app.core.errors import fail
 from app.models.capability_packages import CapabilityPackage
@@ -42,13 +43,17 @@ def catalog(db: DB, ctx: CTX, q: str = Query('', max_length=100),
     return {'items': items[cursor:end], 'next_cursor': end if end < len(items) else None}
 
 
-@router.get('/{skill_id}')
-def detail(skill_id: UUID, db: DB, ctx: CTX):
+def _catalog_entry(skill_id: UUID, db: DB, ctx: CTX):
     require(ctx, 'skills:use')
     entry = next(chat_skills.catalog_entries(db, ctx, skill_id), None)
     if not entry:
         fail(404, 'SKILL_NOT_FOUND', '技能不存在或不可用')
-    row, release = entry
+    return entry
+
+
+@router.get('/{skill_id}')
+def detail(skill_id: UUID, db: DB, ctx: CTX):
+    row, release = _catalog_entry(skill_id, db, ctx)
     data = chat_skills.summary(row, release)
     if release:
         data['examples'] = release.snapshot.get('examples', [])
@@ -57,6 +62,25 @@ def detail(skill_id: UUID, db: DB, ctx: CTX):
         data['examples'] = chat_skills.examples(package, row.source_name) if package else []
     data['auto_enabled'] = preference(db, ctx, skill_id)
     return data
+
+
+@router.get('/{skill_id}/icon')
+def icon(skill_id: UUID, db: DB, ctx: CTX, release_id: UUID | None = None):
+    """校验当前版本后才读取对应独立技能包，草稿修订不影响已发布图标。"""
+    from app.modules.workbuddy.packages import avatar_path, avatar_png
+
+    _, release = _catalog_entry(skill_id, db, ctx)
+    if not release or (release_id and release.id != release_id):
+        fail(404, 'SKILL_NOT_FOUND', '所选技能版本不可用')
+    if release.package_id and release.snapshot.get('has_icon'):
+        package = db.execute(select(CapabilityPackage.manifest, CapabilityPackage.archive_data).where(
+            CapabilityPackage.org_id == ctx.org_id, CapabilityPackage.id == release.package_id,
+            CapabilityPackage.kind == 'skill')).first()
+        path = avatar_path(package.manifest) if package else None
+        if path and (picture := avatar_png(package.archive_data, path)):
+            return Response(picture, media_type='image/png', headers={
+                'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+    fail(404, 'SKILL_ICON_NOT_FOUND', '技能没有可用图标')
 
 
 @router.put('/{skill_id}/preference')

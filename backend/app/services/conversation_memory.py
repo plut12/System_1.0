@@ -20,7 +20,8 @@ def canonical_turns(db, org_id, conversation_id, *, before=None, after=None, res
     attached = select(MessageAttachment.message_id).where(MessageAttachment.org_id == org_id)
     query = select(Message, answer).join(answer, answer.reply_to_id == Message.id).where(
         Message.org_id == org_id, Message.conversation_id == conversation_id, Message.role == 'user',
-        Message.status == 'complete', ~Message.id.in_(attached), Message.content != '', answer.content != '')
+        Message.status == 'complete', ~Message.id.in_(attached), Message.content != '', answer.content != '',
+        answer.run_details['integration'].astext.is_(None))
     if not allow_knowledge:
         query = query.where(~answer.id.in_(attached))
     if before:
@@ -114,7 +115,7 @@ def schedule_summary(db, org_id, owner_id, conversation_id):
 # 在完整回答落库后安排摘要和允许的候选提取；失败或取消回答不触发收集。
 def after_complete(db, conversation, message):
     from app.services.knowledge_access import message_dependencies
-    if (message.run_details or {}).get('_ask_files') or message_dependencies(db, message):
+    if (message.run_details or {}).get('integration') or (message.run_details or {}).get('_ask_files') or message_dependencies(db, message):
         return
     org_id, owner_id = conversation.org_id, conversation.owner_id
     schedule_summary(db, org_id, owner_id, conversation.id)

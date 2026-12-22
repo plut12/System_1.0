@@ -1,12 +1,19 @@
 // 按组织、成员和会话保存输入草稿，支持浏览器存储不可用时在内存中继续编辑。
 import type { Attachment, ChatSkill, SkillValue } from '../api/conversation'
 import type { CapabilityChoice } from '../api/turnCapabilities'
+import type { GitHubSelection } from '../api/tasks'
 
 export interface DraftExpert { key: string; name: string; releaseId?: string }
 export type EntryScene = 'chat' | 'expert'
 export interface InitialExpertSubmission { text: string; attachmentIds: string[] }
 export interface SkillArgumentDraft { releaseId: string; values: Record<string, SkillValue> }
-export interface ConversationDraft { text: string; attachments: Attachment[]; expert?: DraftExpert; entryScene?: EntryScene; capability?: CapabilityChoice; defaultSkill?: ChatSkill; skillArguments?: SkillArgumentDraft; readAttachments?: boolean; workspace?: { id: string; name: string } }
+export interface FeishuWrite { action: 'send_self' | 'append_record'; binding_id: string }
+// 连接器只随新草稿暂存，提交时再核对当前账号、技能和模型并创建一次性来源。
+export interface FeishuInput { binding_id: string; skill: string; model_id?: string | null }
+export type SourceRef =
+  | { id: string; service: string; expires: string; cliSkill?: string; connector?: never }
+  | { service: 'GitHub'; repository: string; connector: GitHubSelection; id?: never; expires?: never }
+export interface ConversationDraft { source?: SourceRef; feishuWrite?: FeishuWrite; feishuInput?: FeishuInput; text: string; attachments: Attachment[]; expert?: DraftExpert; entryScene?: EntryScene; capability?: CapabilityChoice; defaultSkill?: ChatSkill; skillArguments?: SkillArgumentDraft; readAttachments?: boolean; workspace?: { id: string; name: string } }
 const prefix = 'haigong:conversation-draft:v1:'
 const fallback = new Map<string, ConversationDraft>()
 const failedFirstSubmissions = new Map<string, string[]>()
@@ -23,13 +30,52 @@ function storedText(value: unknown): string {
   if (value.length <= 20_000) return value
   return Array.from(value).slice(0, 20_000).join('')
 }
+// 草稿仅保存本人选择的稳定引用与显示名。实时任务提交时由服务端重新核验授权。
+function storedSource(source?: SourceRef): SourceRef | undefined {
+  if (!source) return
+  const selection = source.connector
+  if (selection) {
+    const { service, binding_id, resource_ids, actions } = selection
+    if (source.service !== 'GitHub' || source.id !== undefined || typeof source.repository !== 'string'
+      || !/^[\w.-]+\/[\w.-]+$/.test(source.repository) || service !== 'github'
+      || typeof binding_id !== 'string' || !binding_id || !Array.isArray(resource_ids) || resource_ids.length !== 1
+      || typeof resource_ids[0] !== 'string' || !/^[1-9][0-9]{0,18}$/.test(resource_ids[0]) || !Array.isArray(actions)
+      || actions[0] !== 'list_open_prs' || !(actions.length === 1 || (actions.length === 2 && actions[1] === 'get_pr_summary'))) return
+    return { service: 'GitHub', repository: source.repository, connector: {
+      service, binding_id, resource_ids: [resource_ids[0]],
+      actions: actions.length === 2 ? ['list_open_prs', 'get_pr_summary'] : ['list_open_prs'],
+    } }
+  }
+  if (typeof source.id === 'string' && typeof source.service === 'string' && typeof source.expires === 'string')
+    return { id: source.id, service: source.service, expires: source.expires,
+      ...(typeof source.cliSkill === 'string' && source.cliSkill.trim() && source.cliSkill.length <= 80
+        ? { cliSkill: source.cliSkill } : {}) }
+}
+// 旧版只有动作名的提示不再使用，避免刷新后把旧回复带到另一个同名账号。
+function storedWrite(value: unknown): FeishuWrite | undefined {
+  const row = value as Partial<FeishuWrite> | null
+  if ((row?.action === 'send_self' || row?.action === 'append_record')
+      && typeof row.binding_id === 'string' && /^[\w-]{1,128}$/.test(row.binding_id))
+    return { action: row.action, binding_id: row.binding_id }
+}
 // 校验并规范化从存储读出的草稿字段，过滤损坏或意外的数据。
 function normalize(value: unknown): ConversationDraft {
   const row = value as Partial<ConversationDraft> | null
   const expert = row?.expert
   const skill = row?.defaultSkill
   const args = row?.skillArguments
+  const source = storedSource(row?.source)
+  const feishuWrite = !source && storedWrite(row?.feishuWrite)
+  const input = !source && !feishuWrite && row?.feishuInput
   return {
+    ...(input && typeof input.binding_id === 'string' && /^[\w-]{1,128}$/.test(input.binding_id)
+      && typeof input.skill === 'string' && /^lark-[a-z0-9_-]{1,75}$/.test(input.skill)
+      ? { feishuInput: { binding_id: input.binding_id, skill: input.skill,
+          ...(input.model_id === undefined ? {} : {
+            model_id: typeof input.model_id === 'string' && /^[\w-]{1,128}$/.test(input.model_id) ? input.model_id : null,
+          }) } } : {}),
+    ...(source ? { source } : {}),
+    ...(feishuWrite ? { feishuWrite } : {}),
     ...(row?.entryScene === 'chat' || row?.entryScene === 'expert' ? { entryScene: row.entryScene } : {}),
     ...(typeof expert?.key === 'string' && expert.key && typeof expert.name === 'string' && expert.name
       ? { expert: { key: expert.key, name: expert.name, releaseId: typeof expert.releaseId === 'string' ? expert.releaseId : undefined } }
@@ -69,9 +115,23 @@ export function writeConversationDraft(key: string, draft: ConversationDraft, ex
   const clean = normalize(draft)
   fallback.set(key, clean)
   try {
-    if (!clean.text && !clean.attachments.length && !clean.expert && clean.entryScene !== 'expert' && !clean.capability && !clean.defaultSkill && !clean.skillArguments && !clean.workspace) sessionStorage.removeItem(key)
+    if (!clean.text && !clean.attachments.length && !clean.expert && clean.entryScene !== 'expert' && !clean.capability && !clean.defaultSkill && !clean.skillArguments && !clean.source && !clean.workspace && !clean.feishuWrite && !clean.feishuInput) sessionStorage.removeItem(key)
     else sessionStorage.setItem(key, JSON.stringify(clean))
   } catch { /* 标签页存储已满或不可用时，仍可在当前页面从内存恢复草稿。 */ }
+}
+
+// 当前标签页只保存提示动作和绑定编号，打开回复时重新核对账号状态和权限。
+export function rememberReplyWrite(key: string, id: string, hint: FeishuWrite) {
+  const saved = storedWrite(hint)
+  if (!key || !id || !saved) return
+  try { sessionStorage.setItem(key + ':reply:' + id, JSON.stringify(saved)) } catch { /* 仍可从分享入口手动选择 */ }
+}
+
+export function replyWrite(key: string, id: string) {
+  if (!key || !id) return
+  try {
+    return storedWrite(JSON.parse(sessionStorage.getItem(key + ':reply:' + id) || 'null'))
+  } catch { /* 私密浏览器可能无法读取本地草稿 */ }
 }
 
 function firstSubmissionKey(org: string, member: string) {

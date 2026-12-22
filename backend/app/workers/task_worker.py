@@ -24,8 +24,13 @@ log = logging.getLogger('haigong.tasks')
 # 调度账号只能访问 job；SKIP LOCKED 保证多 Worker 不重复领取同一租约。
 def claim(engine, *, org_id=None):
     with Session(engine, expire_on_commit=False) as db, db.begin():
+        from app.modules.agents.code_client import configured
+        classes = ['standard']
+        if get_settings().sandbox_code_url and configured():
+            db.scalar(select(func.set_config('app.code_protocol', '3', True)))
+            classes.append('code_v3')
         now = db.scalar(select(func.clock_timestamp()))
-        query = select(TaskJob).where(or_(
+        query = select(TaskJob).where(TaskJob.execution_class.in_(classes), or_(
             (TaskJob.status == 'queued') & (TaskJob.available_at <= now),
             (TaskJob.status == 'running') & (TaskJob.lease_until < now)))
         if org_id is not None:
@@ -72,8 +77,12 @@ def rejection(job, code, message, action=None):
             known = {'candidate', 'candidate_file_id', 'task', 'context', 'name', 'content', 'file_id', 'skill_key', 'path',
                      'format', 'source', 'query', 'limit', 'action_id', 'target_length', 'title',
                      'section_action_ids', 'source_action_ids', 'instructions', 'target_characters'}
+            tools = {*loop_tools.TOOL_PERMISSIONS, 'research', 'reviewer', 'reflect', ''}
+            if run.request.get('_lark_skill'):
+                tools.update({'lark_reference', 'lark_cli'})
+                known.update({'argv', 'key', 'offset', 'days'})
             diagnostics = {'action': action.action,
-                'name': action.name if action.name in {*loop_tools.TOOL_PERMISSIONS, 'research', 'reviewer', 'reflect', ''} else '<unregistered>',
+                'name': action.name if action.name in tools else '<unregistered>',
                 'argument_fields': sorted(set(action.arguments) & known),
                 'unknown_argument_fields': len(set(action.arguments) - known),
                 'content_characters': len(action.content),
@@ -86,13 +95,24 @@ def rejection(job, code, message, action=None):
 # 每次迭代先恢复尚未完成的真实动作，再让模型基于观察选择下一步。
 async def execute(job, *, yield_at=None):
     yield_at = yield_at if yield_at is not None else job.get('_yield_at')
+    if job.get('execution_class') == 'code_v3':
+        from app.modules.agents.code_tasks import execute as execute_code
+        return await execute_code(job, yield_at=yield_at)
     invalid = 0
     while True:
         snapshot = await asyncio.to_thread(runs.snapshot, job)
         action = snapshot['pending']
         selected = snapshot['request'].get('_selection', {})
+        if (selected.get('action') == 'csv_statistics' and not action
+                and not snapshot['request']['_sandbox_input'].get('sha256')):
+            from app.modules.agents.sandbox_execution import prepare_digest
+            await asyncio.to_thread(prepare_digest, job)
+            continue
         if snapshot['state'].get('_explicit_denied'):
             raise ModelCallError('CAPABILITY_DENIED', '你已拒绝本次操作')
+        if (not action and runs.close_reading_review_ready(snapshot['request'], snapshot['state'])
+                and await asyncio.to_thread(runs.resume_close_reading_review, job)):
+            return
         # 只在动作之间让出消费通道，避免把正在产生外部效果的步骤拆成两次执行。
         if not action and yield_at is not None and monotonic() >= yield_at:
             await asyncio.to_thread(runs.reschedule, job)
@@ -131,6 +151,8 @@ async def execute(job, *, yield_at=None):
                 workflow = guided.bound(snapshot['request'])
                 optional = workflow and action['name'] in guided.config(workflow)['optional_tool_keys']
                 if (selected and not optional or required_file or snapshot['request'].get('handoff')
+                        or error.code in {'INTEGRATION_REVOKED', 'LARK_OUTCOME_UNKNOWN', 'LARK_DENIED'}
+                        or action['name'] == 'github_list_open_prs' and error.code == 'INTEGRATION_CHECK_FAILED'
                         or error.code in {'TASK_LEASE_LOST', 'TASK_ACCESS_REVOKED', 'TASK_FAILED',
                             'EXECUTION_POLICY_DENIED', 'EXECUTION_APPROVAL_REQUIRED', 'TASK_APPROVAL_REQUIRED',
                             'TEAM_REQUIRED_MEMBER_FAILED', 'EXPERT_RELEASE_REVOKED', 'SKILL_RELEASE_REVOKED'} | PUBLICATION_ERRORS):
@@ -190,6 +212,8 @@ async def execute(job, *, yield_at=None):
         call_key = uuid4()
         role = 'planning' if not snapshot['state'].get('approved_version') else 'coordinator'
         original_context = snapshot.get('context_metrics')
+        if '_deadline' in job:
+            snapshot['_worker_deadline'] = job['_deadline']
         try:
             decision = await loop_model.decide(snapshot)
         finally:
@@ -227,9 +251,12 @@ async def process_one(engine):
     if job['exhausted']:
         await asyncio.to_thread(runs.finish_error, job, 'TASK_WORKER_LOST')
         return True
-    budget = min(900, get_settings().agent_run_timeout_seconds)
-    reserve = min(budget * .7, 2 * get_settings().agent_model_timeout_seconds + 30)
-    job['_yield_at'] = monotonic() + budget - reserve
+    settings = get_settings()
+    budget = min(900, settings.agent_run_timeout_seconds)
+    reserve = min(budget * .7, max(2 * settings.agent_model_timeout_seconds,
+                                   settings.agent_novelty_coordinator_timeout_seconds) + 30)
+    job['_deadline'] = monotonic() + budget
+    job['_yield_at'] = job['_deadline'] - reserve
     task = asyncio.create_task(execute(job))
     try:
         async with asyncio.timeout(budget):

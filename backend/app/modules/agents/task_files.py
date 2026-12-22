@@ -68,6 +68,12 @@ def validate(db, run, allowed, *, require_active=True):
     if 'files:read' not in allowed:
         raise ModelCallError('TASK_ACCESS_REVOKED', '附件读取权限已撤销')
     workspace_scope.validate_sources(db, run.org_id, run.owner_id, snapshot, sources, allowed)
+    validate_bound_attachments(db, run)
+
+
+def validate_bound_attachments(db, run):
+    """已核对文件权限后，单独检查显式绑定的附件元数据，不读取工作区其他材料。"""
+    attachments = run.request.get('attachments', [])
     if not attachments:
         return
     rows = {str(file.id): file for file in db.scalars(select(FileAsset).where(

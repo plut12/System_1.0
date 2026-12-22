@@ -5,27 +5,34 @@ import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 
+from app.core.config import get_settings
 from app.core.db import SessionFactory, set_memory_scope
 from app.core.errors import fail
 from app.core.secrets import decrypt_api_key
-from app.core.config import get_settings
 from app.integrations.models import ModelCallError, ModelConnection
-from app.models.entities import Conversation, FileAsset, Membership, Message, MessageAttachment, ModelConfig
-from app.models.tasks import TaskRun, TaskJob, TaskAction, TaskEvent
-from app.services.agent_runs import permissions, model_stamp
-from app.modules.agents.loop_contracts import INITIAL_ROUND_LIMIT, MAX_ROUND_LIMIT, round_limit
-from app.modules.agents import research_budget
-from app.services.authorization import fresh_actor, organization_lock
-from app.services import execution_access as access
+from app.models.entities import (
+    Conversation,
+    FileAsset,
+    Membership,
+    Message,
+    MessageAttachment,
+    ModelConfig,
+)
+from app.models.tasks import TaskAction, TaskEvent, TaskJob, TaskRun
+from app.modules.agents import execution_budget, funding_policy, research_budget, research_coverage, turn_capabilities
+from app.modules.agents.loop_contracts import (
+    INITIAL_ROUND_LIMIT,
+    MAX_ROUND_LIMIT,
+    round_limit,
+)
 from app.modules.agents.planning_runtime import refresh_runtime, upgrade_state
-from app.modules.agents import execution_budget
-from app.services import execution_policy
-from app.services import team_runs
-from app.services import skill_market
-from app.modules.agents import turn_capabilities
 from app.modules.skills import guided
+from app.services import execution_access as access
+from app.services import execution_policy, skill_market, team_runs
+from app.services.agent_runs import model_stamp, permissions
+from app.services.authorization import fresh_actor, organization_lock
 
 TERMINAL = {'completed', 'failed', 'cancelled'}
 WAITING = {'waiting_input', 'waiting_plan', 'waiting_tool'}
@@ -33,11 +40,24 @@ REQUIRED = {'chat:use', 'agents:use'}
 
 
 # 使用受控错误说明解释失败原因，不暴露上游响应或内部堆栈。
-def failure_message(code):
+def failure_message(code, details=None):
+    if code and code.startswith('CODE_'):
+        from app.modules.agents.code_tasks import failure
+        return failure(code)
     if code in {'AGENT_MODEL_TIMEOUT', 'MODEL_TIMEOUT'}:
-        return f'模型在 {get_settings().agent_model_timeout_seconds:g} 秒内未返回完整结果，已保留检查点，可稍后重试。'
+        measured = (details or {}).get('stage_timeout_ms')
+        limit = measured / 1000 if type(measured) in (int, float) else get_settings().agent_model_timeout_seconds
+        if (details or {}).get('previous_finish_reason') in {'length', 'limit'}:
+            return f'模型输出截断，自动重试仍未在本阶段 {limit:g} 秒内返回完整结果。已保留检查点，可继续重试。'
+        return f'模型在 {limit:g} 秒内未返回完整结果，已保留检查点，可稍后重试。'
     return {
         **access.MESSAGES,
+        'INTEGRATION_REVOKED': '外部来源授权已失效，或所选账号、仓库及模型的权限已变化，请重新选择。',
+        'INTEGRATION_CHECK_FAILED': '外部服务暂时不可用，请稍后重试。',
+        'LARK_DENIED': '飞书拒绝了本次操作。已停止继续尝试，请核对飞书应用权限、个人授权和目标访问范围。',
+        'LARK_SEND_SCOPE_MISSING': '飞书尚未授予以本人身份发送消息的权限。请先补充发送权限，再核对正文并确认。',
+        'LARK_OUTCOME_UNKNOWN': '飞书未返回可靠回执，请先在飞书核对操作结果。系统不会自动重发。',
+        'INTEGRATION_EXPERT': '当前专家未获准使用所选外部动作。',
         'CAPABILITY_MATERIAL_LIMIT': '材料超过单次处理范围，请分段提交。',
         'CAPABILITY_SOURCE_UNAVAILABLE': '原回复或关联资料不可用，请重新选择。',
         'CAPABILITY_DENIED': '你已拒绝本次操作。',
@@ -83,6 +103,9 @@ def failure_message(code):
         'SANDBOX_UNAVAILABLE': 'Runner 暂不可用，请检查隔离执行服务。',
         'SANDBOX_BUSY': 'Runner 容量持续不足，可从检查点重试。',
         'SANDBOX_DELIVERY_CHANGED': '项目绑定的设备交付范围已变化。',
+        'SANDBOX_SCOPE_DISABLED': '所选项目或设备范围尚未开放，请从个人会话选择附件。',
+        'SANDBOX_PROFILE_CHANGED': '隔离执行环境已升级，请重新创建任务。',
+        'SANDBOX_INPUT_INVALID': '所选 CSV 原件不可用或已变更，请重新选择。',
         'AGENT_DEFINITION_DISABLED': '专家已停用、归档或实现包不可用。',
         'AGENT_SKILL_DISABLED': '专家关联的技能已停用或其使用权限已变化。',
         'TEAM_REQUIRED_MEMBER_FAILED': '必要成员任务未完成。已保存完成项与失败原因。',
@@ -91,13 +114,29 @@ def failure_message(code):
         'TASK_WORKER_LOST': '后台执行器多次中断，已完成步骤保留，请重试。',
         'MODEL_UPSTREAM_ERROR': '模型服务暂时不可用，已保存检查点，请稍后重试。',
         'MODEL_RATE_LIMITED': '模型服务正在限流，已保存检查点，请稍后重试。',
-        'MODEL_AUTH_FAILED': '模型服务认证失败，请检查模型密钥或使用权限。',
+        'MODEL_AUTH_FAILED': '模型服务认证失败，请在模型库核对 API Key 并测试连接。',
+        'MODEL_ACCESS_DENIED': '模型服务拒绝访问（HTTP 403），请核对该模型的使用权限和服务商访问限制。',
+        'MODEL_SECRET_UNAVAILABLE': '当前模型密钥无法读取，请联系管理员在模型库重新配置。',
+        'MODEL_CONNECTION_FAILED': '无法连接模型服务，请检查模型地址、网络和服务状态。',
+        'MODEL_CONNECT_TIMEOUT': '连接模型服务超时，请检查模型地址和网络。',
     }.get(code, '任务执行未完成，已完成步骤已保存，可查看执行记录并从检查点重试。')
 
 
 # 将“有预算可重试”和“仅能进行一次有限收尾”区分，前端不再展示必然被拒绝的重试入口。
 def recovery_options(run):
-    if run.status != 'failed' or run.last_error_code in {'CAPABILITY_DENIED', 'HANDOFF_SOURCE_CHANGED', 'EXECUTION_REVOKED',
+    if '_code' in run.request:
+        from app.modules.agents.code_tasks import can_resume
+        retry = can_resume(run)
+        return {'can_retry': retry, 'retry_mode': 'retry' if retry else None}
+    if '_sandbox_input' in run.request:
+        from app.modules.agents.sandbox_execution import accepting
+        if not accepting():
+            return {'can_retry': False, 'retry_mode': None}
+    if '_sandbox_input' in run.request and (run.request['_sandbox_input'].get('protocol') != 2
+            or run.last_error_code in {'SANDBOX_PROFILE_CHANGED', 'SANDBOX_DELIVERY_CHANGED', 'SANDBOX_INPUT_INVALID',
+                                        'TASK_FILE_UNAVAILABLE', 'SANDBOX_INVALID_RESULT'}):
+        return {'can_retry': False, 'retry_mode': None}
+    if run.status != 'failed' or run.last_error_code in {'CAPABILITY_DENIED', 'HANDOFF_SOURCE_CHANGED', 'EXECUTION_REVOKED', 'LARK_OUTCOME_UNKNOWN', 'LARK_DENIED',
             'TASK_MODEL_CHANGED', 'TASK_ACCESS_REVOKED', 'TASK_REVIEW_NOT_CONVERGED', 'TASK_CLOSING_ACTION',
             'TASK_ATTACHMENT_UNAVAILABLE', 'EXPERT_RELEASE_REVOKED', 'SKILL_RELEASE_REVOKED', 'SKILL_VERSION_CHANGED'}:
         return {'can_retry': False, 'retry_mode': None}
@@ -137,11 +176,90 @@ def complete_reviewed(db, run, job, state):
     return True
 
 
+def close_reading_review_ready(request, state):
+    """Only the initial, single report task may use the reviewed text as completion evidence."""
+    from app.modules.agents import close_reading
+
+    tasks = state.get('tasks') or []
+    return (close_reading.enabled(request.get('_expert'))
+            and request.get('_selection', {}).get('action') in {None, 'expert'}
+            and not any(request.get(key) for key in ('handoff', '_connector_grant', '_integration',
+                                                     '_sandbox_input', '_code', 'skill_workflow'))
+            and state.get('protocol_version', 1) >= 2
+            and state.get('approved_version') == state.get('plan_version') == 1
+            and state.get('plan_approval') == 'automatic'
+            and len(tasks) == 1 and tasks[0]['id'] == 'request'
+            and tasks[0]['status'] in {'running', 'completed'}
+            and state.get('reviewed') is True and bool(state.get('reviewed_content'))
+            and not any(state.get(key) for key in ('pending_action_id', 'approved_action_id', 'pending',
+                                                    'reviewed_file', 'artifacts', '_explicit_denied')))
+
+
+def _complete_close_reading_review(db, run, job, state, allowed):
+    from app.modules.agents import close_reading
+    from app.modules.agents.loop_memory import durable_context
+    from app.modules.agents.loop_tools import check_access
+
+    if not close_reading_review_ready(run.request, state) or guided.bound(run.request):
+        return False
+    attachments = run.request.get('attachments') or []
+    if not attachments:
+        return False
+    scope = (TaskAction.run_id == run.id, TaskAction.org_id == run.org_id, TaskAction.owner_id == run.owner_id)
+    actions = list(db.scalars(select(TaskAction).where(*scope).order_by(TaskAction.position)))
+    # This path delivers an in-chat report. Tasks with file outputs or other tools use the existing coordinator.
+    if not actions or any(row.status not in {'completed', 'failed'}
+            or (row.kind, row.name) not in {('tool', 'read_file'), ('tool', 'load_skill'),
+                ('tool', 'read_package_resource'), ('tool', 'record_material_note'), ('reflect', 'reflect')}
+            for row in actions):
+        return False
+    review = actions[-1]
+    if (review.kind != 'reflect' or review.status != 'completed' or review.result.get('passed') is not True
+            or review.arguments.get('task_id') != 'request'
+            or review.arguments.get('candidate') != state['reviewed_content']
+            or not state['reviewed_content'].strip()):
+        return False
+    events = (TaskEvent.run_id == run.id, TaskEvent.org_id == run.org_id, TaskEvent.owner_id == run.owner_id)
+    reviewed_at = db.scalar(select(TaskEvent.sequence).where(*events, TaskEvent.type == 'action_finished',
+        TaskEvent.data['action_id'].astext == str(review.id)).order_by(TaskEvent.sequence.desc()).limit(1))
+    if reviewed_at is None or db.scalar(select(TaskEvent.sequence).where(*events,
+            TaskEvent.sequence > reviewed_at, TaskEvent.type.in_(['plan', 'user_response'])).limit(1)) is not None:
+        return False
+    reads = [row for row in actions if row.name == 'read_file' and row.status == 'completed']
+    versions = {(entry['id'], entry.get('sha256')) for entry in attachments}
+    if (any((row.result.get('file_id'), row.result.get('sha256')) not in versions for row in reads)
+            or not close_reading.fully_read(attachments, durable_context(reads)['file_read_progress'])):
+        return False
+    check_access(db, run, review, allowed)
+    if execution_policy.authorize_task(db, run, review, allowed)['decision'] != 'allow':
+        return False
+    next_state = copy.deepcopy(state)
+    item = next_state['tasks'][0]
+    if item['status'] != 'completed':
+        changes = [{'task_id': item['id'], 'before': item['status'], 'after': 'completed',
+                    'evidence_action_ids': [str(review.id)]}]
+        item.update(status='completed', evidence_action_ids=[str(review.id)])
+        refresh_runtime(next_state)
+        event(db, run, 'update_tasks', {'message': '已根据独立审阅结果完成论文精读清单',
+            'stage': 'reviewing', 'changes': changes})
+    return complete_reviewed(db, run, job, next_state)
+
+
+def resume_close_reading_review(job):
+    with SessionFactory.begin() as db:
+        run, task, allowed = locked(db, job)
+        return _complete_close_reading_review(db, run, task, run.state, allowed)
+
+
 def register_deliveries(db, run, state, selected_action=None):
     """按已审阅版本和直接交付动作登记，章节检查点不会被批量当成成品。"""
     from app.modules.agents import workspace_scope
     if 'workspace' not in run.request:
         return  # 旧运行沿用历史产物格式。
+    if '_code' in run.request:
+        from app.modules.agents.code_tasks import verify_batch
+        verify_batch(db, run, state)
+        return
     workspace = run.request.get('workspace')
     checked = state.get('reviewed_file') or {}
     if not checked and selected_action is None:
@@ -150,34 +268,57 @@ def register_deliveries(db, run, state, selected_action=None):
     query = select(TaskAction).where(TaskAction.org_id == run.org_id, TaskAction.owner_id == run.owner_id,
         TaskAction.run_id == run.id, TaskAction.status == 'completed', TaskAction.kind == 'tool',
         TaskAction.name.in_(['save_markdown', 'assemble_document', 'write_document_section', 'export_document', 'csv_statistics']))
-    final = []
+    final, exports, delivered_exports = [], [], set()
     for action in db.scalars(query.order_by(TaskAction.position)):
         meta = action.result.get('file') or {}
         ident = str(action.id)
         reviewed = ident == checked.get('file_id')
         matching_export = (action.name == 'export_document' and checked.get('file_id') is not None
                            and action.arguments.get('file_id') == checked['file_id']
+                           and action.result.get('source_file_id') == checked['file_id']
                            and action.result.get('source_sha256') == checked.get('sha256'))
         if not (reviewed or matching_export or action.id == selected_action):
             continue
+        if matching_export:
+            # 同一审核稿按实际导出参数去重，保留第一个文件及其原始来源动作。
+            parameters = execution_policy.arguments_digest(action.arguments)
+            if parameters in delivered_exports:
+                continue
+            delivered_exports.add(parameters)
         file = db.get(FileAsset, action.id)
         if (meta.get('id') != ident or not file or file.org_id != run.org_id or file.owner_id != run.owner_id
                 or file.status != 'ready' or file.sha256 != meta.get('sha256') or file.custodian_kb_id
                 or file.knowledge_dependencies != run.request.get('knowledge_dependencies', [])
                 or (reviewed and checked.get('sha256') != file.sha256)):
             raise ModelCallError('TASK_DOCUMENT_CHANGED', '正式交付文件已改变，请重新生成')
-        workspace_scope.publish(db, run, workspace, file, f'task:{run.id}:{file.id}')
+        options = {}
+        if action.name == 'csv_statistics':
+            options['sandbox_delivery'] = {'mode': action.arguments.get('delivery_mode', 'server_only'),
+                                           'binding_id': action.arguments.get('_device_binding')}
+        workspace_scope.publish(db, run, workspace, file, f'task:{run.id}:{file.id}', **options)
         final.append(ident)
+        if matching_export:
+            exports.append(file.name)
     if checked and checked.get('file_id') not in final:
         raise ModelCallError('TASK_DOCUMENT_CHANGED', '未找到当前任务已核验的正式文稿')
     state['final_file_ids'] = final
+    return exports
 
 
 def publish_completion(db, run, job, state, content, summary, *, selected_action=None):
     # 交付核对中的查询可能触发 autoflush。始终用独立副本一次写入最终 JSON。
     state = copy.deepcopy(state)
+    if run.request.get('_connector_grant') and not state.get('_github_list_read'):
+        raise ModelCallError('TASK_REVIEW_REQUIRED', '请先实际读取所选仓库的 PR 列表，再依据查询结果交付')
     guided.check_delivery(db, run, state, content)
-    register_deliveries(db, run, state, selected_action)
+    exports = register_deliveries(db, run, state, selected_action)
+    if exports and state.get('reviewed_file') and research_coverage.eligible(run.request):
+        # 允许先审稿再导出。只补登记成功的同源文件，不能把导出件说成已参加之前的正文复核。
+        from app.modules.agents.document_workspace import _reference_text
+        labels = [f'《{_reference_text(name)}》' for name in exports]
+        missing = [label for label in labels if label not in content]
+        if missing:
+            content += '\n\n另附同版导出文件' + '、'.join(missing) + '。'
     state['final'] = content
     run.state, run.status, run.stage, run.finished_at = state, 'completed', 'completed', datetime.now(UTC)
     run.last_error_code = None
@@ -187,7 +328,8 @@ def publish_completion(db, run, job, state, content, summary, *, selected_action
     conversation.updated_at = datetime.now(UTC)
     sync_message(db, run, state['final'])
     from app.services.conversation_memory import after_complete
-    after_complete(db, conversation, db.get(Message, run.id))
+    if '_code' not in run.request:
+        after_complete(db, conversation, db.get(Message, run.id))
     event(db, run, 'completed', {'message': summary})
 
 
@@ -208,7 +350,7 @@ def event(db, run, kind, data):
 
 
 # 将长期运行状态映射回会话助手消息；等待人工输入仍属于未结束的运行。
-def sync_message(db, run, content=None):
+def sync_message(db, run, content=None, *, error_message=None):
     message = db.get(Message, run.id)
     if not message:
         return
@@ -217,7 +359,7 @@ def sync_message(db, run, content=None):
         message.content = content
     message.run_details = {**message.run_details, 'task_status': run.status, 'task_stage': run.stage,
                            'error_code': run.last_error_code,
-                           'error_message': failure_message(run.last_error_code) if run.status == 'failed' else None}
+                           'error_message': (error_message or failure_message(run.last_error_code)) if run.status == 'failed' else None}
 
 
 # 先锁成员再锁会话建立幂等运行，冻结模型及最近完整轮次，不重复创建消息。
@@ -255,6 +397,26 @@ def create(db, ctx, conversation_id, body):
     # 请求号只负责查找重试；还要比较内容、附件及权限修订，才能区分网络重发和沿用同一编号的新任务。
     attachment_digest = '\nattachments=' + ','.join(str(ident) for ident in body.attachment_ids) if body.attachment_ids else ''
     selection = getattr(body, 'selection', None)
+    source_id = getattr(body, 'integration_source_id', None)
+    connectors = getattr(body, 'connector_selections', [])
+    if connectors:
+        attachment_digest += '\nconnectors=' + json.dumps(
+            [item.model_dump(mode='json') for item in connectors], sort_keys=True
+        )
+    if source_id:
+        attachment_digest += f'\nintegration_source={source_id}'
+        if (body.attachment_ids or getattr(body, 'code_mode', 'off') != 'off'
+                or selection and selection.kind != 'expert'):
+            fail(422, 'INTEGRATION_SCOPE', '一次只能读取一个外部来源，请移除其他附件、工具或编程任务')
+    code_mode = getattr(body, 'code_mode', 'off')
+    coding = code_mode != 'off'
+    checks = [item.model_dump(exclude_none=True) for item in getattr(body, 'code_checks', [])]
+    if coding:
+        attachment_digest += '\ncode_mode=' + code_mode
+        if checks:
+            attachment_digest += '\ncode_checks=' + json.dumps(checks,sort_keys=True)
+        if selection or body.skill_arguments or body.expected_skill_release_id or body.expected_expert_release_id:
+            fail(422, 'CODE_SCOPE', '自主编程不能与专家、技能或其他工具同时提交')
     if selection:
         attachment_digest += '\nselection=' + selection.model_dump_json(exclude_none=True)
     if body.expected_workspace_revision is not None:
@@ -289,6 +451,8 @@ def create(db, ctx, conversation_id, body):
     if not conversation:
         fail(404, 'TASK_CONVERSATION_NOT_FOUND', '普通问答会话不存在')
     workspace = snapshot_for_conversation(db, conversation, body.expected_workspace_revision)
+    if coding and (conversation.agent_key or conversation.skill_id or conversation.project_workspace_id):
+        fail(409, 'CODE_SCOPE', '请在未绑定专家、项目和技能的个人会话中启动代码任务')
     expert = None
     selected = turn_capabilities.resolve(db, ctx, conversation, selection, body.content, body.attachment_ids) if selection else None
     if selected:
@@ -305,7 +469,7 @@ def create(db, ctx, conversation_id, body):
             fail(409, 'TASK_EXPERT_UNSUPPORTED', '该专家使用独立工作流，不能通过通用任务接口运行')
         else:
             expert = definitions.snapshot(db, definition, ctx.permissions)
-    elif conversation.chat_mode != 'plan':
+    elif conversation.chat_mode != 'plan' and not coding:
         fail(409, 'TASK_MODE_REQUIRED', '请先切换到规划执行模式')
     release_info = (expert or {}).get('expert_release')
     release_id = UUID(release_info['release_id']) if release_info else None
@@ -323,7 +487,8 @@ def create(db, ctx, conversation_id, body):
     # 提交时固定允许访问的文件集合，后台实际读取时仍会重新核对原件与权限。
     attachments = task_files.bind(db, ctx, body.attachment_ids)
     from app.services.conversation_memory import planning_history
-    context = planning_history(db, ctx.org_id, ctx.member.id, conversation_id)
+    is_csv = selected and selected['action'] == 'csv_statistics'
+    context = [] if is_csv or coding or source_id or connectors else planning_history(db, ctx.org_id, ctx.member.id, conversation_id)
     preference = default_method = None
     if conversation.skill_id and not selected:
         default_method = chat_skills.resolve(db, ctx, conversation.skill_id,
@@ -360,12 +525,23 @@ def create(db, ctx, conversation_id, body):
         run.request['skill_arguments'] = skill_arguments
     if selected:
         run.request['_selection'] = selected
+    integration = None
+    if source_id or connectors:
+        if (default_method or workflow or conversation.knowledge_base_ids
+                or selected and selected['action'] != 'expert'):
+            fail(422, 'INTEGRATION_SCOPE', '外部来源需要普通规划任务或已开放的单个专家，不能叠加知识库或技能')
+        if connectors:
+            from app.services import connector_tasks
+            integration = connector_tasks.bind(db, ctx, run, connectors[0])
+        else:
+            from app.services.integration_access import bind
+            integration = bind(db, ctx, run, source_id)
     if selected and selected['action'] == 'csv_statistics':
         from app.modules.agents.sandbox_execution import bind as bind_sandbox
 
         run.request['_sandbox_input'] = bind_sandbox(db, ctx, workspace, selected, attachments)
         run.request.pop('require_attachment_reads', None)
-    if not expert and not selected and not default_method:
+    if not coding and not expert and not selected and not default_method and not integration:
         from app.modules.skills.discovery import freeze
 
         run.request['_auto_skill_candidates'] = freeze(db, ctx, body.content)
@@ -384,10 +560,15 @@ def create(db, ctx, conversation_id, body):
     run.state = upgrade_state(run.state)
     db.add(run)
     db.flush()
-    job = TaskJob(org_id=run.org_id, owner_id=run.owner_id, run_id=run.id)
+    job = TaskJob(org_id=run.org_id, owner_id=run.owner_id, run_id=run.id,
+                  execution_class='code_v3' if coding else 'standard')
     db.add(job)
+    if coding:
+        from app.modules.agents.code_tasks import initialize
+        initialize(db, run, job, ctx, code_mode, checks)
     user_id = uuid4()
     meta = {'task_run_id': str(ident), 'model_label': model.name,
+            **({'integration': integration} if integration else {}),
             'permission_snapshot': permission_snapshot,
             'mode': {'key': 'workbuddy' if expert else 'plan', 'name': expert['name'] if expert else '规划执行',
                      'version': expert['version'] if expert else 2,
@@ -408,7 +589,8 @@ def create(db, ctx, conversation_id, body):
     if conversation.title == '新会话':
         conversation.title = body.content[:32]
     conversation.updated_at = now
-    event(db, run, 'status', {'message': '已接收任务，准备规划', 'stage': 'planning'})
+    if not coding:
+        event(db, run, 'status', {'message': '已接收任务，准备规划', 'stage': 'planning'})
     if selected and selected['action'] == 'workspace':
         child = Conversation(org_id=ctx.org_id, owner_id=ctx.member.id, title=body.content[:80],
             project_workspace_id=conversation.project_workspace_id, agent_key=selected['key'], model_config_id=model.id)
@@ -433,8 +615,31 @@ def create(db, ctx, conversation_id, body):
     return run
 
 
+def _research_materials_available(db, run, member, release):
+    """任务完成后也重新核对原发布版本、授权和显式附件，避免依据旧动作显示原文。"""
+    from app.modules.agents import task_files, workspace_scope
+    from app.services import definition_catalog as definitions
+
+    if not release or release.revoked_at or not member or member.execution_epoch != run.execution_epoch:
+        return False
+    allowed = permissions(db, run.org_id, run.owner_id)
+    if not (REQUIRED | {'files:read'}).issubset(allowed):
+        return False
+    try:
+        definitions.check_snapshot(db, run.org_id, run.request['_expert'], allowed)
+        workspace_scope.active(db, run.org_id, run.owner_id, run.request.get('workspace'))
+        task_files.validate_bound_attachments(db, run)
+    except ModelCallError:
+        return False
+    return True
+
+
 # 返回渲染所需状态和真实动作，隐藏模型地址、密钥、系统指令和内部定义快照。
 def public(db, run):
+    source = None
+    if run.request.get('_integration') or run.request.get('_connector_grant'):
+        from app.services.integration_access import guard
+        source = guard(db, run)
     if run.request.get('handoff'):
         from app.services.knowledge_access import guard_dependencies
         guard_dependencies(db, run.request['knowledge_dependencies'])
@@ -443,14 +648,15 @@ def public(db, run):
         TaskAction.org_id == run.org_id, TaskAction.owner_id == run.owner_id).order_by(TaskAction.position)))
     events = list(db.scalars(select(TaskEvent).where(TaskEvent.run_id == run.id,
         TaskEvent.org_id == run.org_id, TaskEvent.owner_id == run.owner_id).order_by(TaskEvent.sequence.desc()).limit(60)))
+    last_failure = next((item.data for item in events if item.type == 'failed'), {}) if run.status == 'failed' else {}
     data = {'id': run.id, 'conversation_id': run.conversation_id, 'status': run.status, 'stage': run.stage,
         'expert': run.request.get('_expert', {}).get('expert_release'),
         'capability': {k: v for k, v in run.request.get('_selection', {}).items() if not k.startswith('_')},
         'permission_snapshot': run.permission_snapshot or {'mode': 'legacy', 'policy_version': 0},
         'revision': run.revision, 'rounds': run.rounds, 'event_sequence': run.event_sequence,
         'last_error_code': run.last_error_code,
-        'last_error_message': failure_message(run.last_error_code) if run.status == 'failed' else None,
-        'last_error_details': next((item.data.get('details') for item in events if item.type == 'failed'), None) if run.status == 'failed' else None,
+        'last_error_message': failure_message(run.last_error_code, last_failure.get('details')) if run.status == 'failed' else None,
+        'last_error_details': last_failure.get('details'),
         'round_limit': round_limit(run.state), 'state': {key: value for key, value in run.state.items() if key != 'observations' and not key.startswith('_')},
         **recovery_options(run),
         'model_name': run.model_snapshot['name'], 'created_at': run.created_at,
@@ -463,6 +669,9 @@ def public(db, run):
                        if not k.startswith('_') and k not in {'outline', 'draft', 'review', 'document'}
                        and not (row.arguments.get('_versioned_resource') and k == 'content')},
             'created_at': row.created_at} for row in actions]}
+    if '_code' in run.request:
+        from app.modules.agents.code_tasks import public_status
+        public_status(db, run, data)
     if workflow := guided.bound(run.request):
         from app.services.chat_skills import public_snapshot
         data['skill_workflow'] = public_snapshot(workflow) | {
@@ -486,14 +695,34 @@ def public(db, run):
                     last_error_message=access.MESSAGES['EXECUTION_REVOKED'], can_retry=False, retry_mode=None)
     if any(a.result.get('external_outcome') == 'external_outcome_unknown' for a in actions):
         data.update(can_retry=False, retry_mode=None)
+    if source and run.request.get('_lark_skill') and data['status'] == 'waiting_tool':
+        from app.services import lark_tasks
+        pending = data['state'].get('pending', {})
+        action = next((a for a in actions if str(a.id) == pending.get('action_id') and a.status == 'pending'), None)
+        if action and (required := lark_tasks.send_grant_needed(db, run, action)):
+            data['state']['pending'] = {**pending, 'send_grant': required, 'allowed_decisions': ['deny']}
     if '_sandbox_input' in run.request:
         from app.models.tasks import TaskSandboxAttempt
+        from app.modules.agents import sandbox_execution as sandbox
+
+        if run.status == 'waiting_tool' and run.request['_sandbox_input'].get('protocol') == 2:
+            pending = data['state'].get('pending', {})
+            row = next((a for a in actions if str(a.id) == pending.get('action_id') and a.name == 'csv_statistics'), None)
+            if row:
+                # The organization can change its policy independently of TaskRun.revision.
+                org, _ = execution_policy.org_policy(db, run.org_id)
+                decision = {**row.authorization, 'org_policy_revision': org.execution_policy_revision}
+                data['state']['pending'] = {**pending, 'authorization': decision,
+                    'confirmation_digest': sandbox.confirmation(run, row, decision)}
 
         attempt = db.scalar(select(TaskSandboxAttempt).where(TaskSandboxAttempt.run_id == run.id)
                             .order_by(TaskSandboxAttempt.created_at.desc()).limit(1))
         if attempt:
-            data['sandbox'] = {'attempt_id': str(attempt.id), 'generation': attempt.generation, 'phase': attempt.phase}
-            if run.status in {'failed', 'cancelled'} and attempt.phase in {'created', 'running', 'sealed', 'unknown'}:
+            data['sandbox'] = sandbox.public_status(db, run, attempt)
+            needs_check = attempt.phase in {'created', 'running', 'sealed', 'unknown'} or any(
+                a.name == 'csv_statistics' and a.result.get('external_outcome') == 'external_outcome_unknown'
+                for a in actions)
+            if run.status in {'failed', 'cancelled'} and needs_check:
                 data.update(sandbox_reconcile=True, can_retry=False, retry_mode=None)
     if run.expert_release_id:
         from app.models.catalog import ExpertRelease
@@ -501,9 +730,35 @@ def public(db, run):
         if release and release.revoked_at and data['expert']:
             data['expert'] = {**data['expert'], 'revoked': True}
             data.update(can_retry=False, retry_mode=None)
+        if research_coverage.eligible(run.request):
+            if _research_materials_available(db, run, member, release):
+                data['state']['research_coverage'] = research_coverage.report(run.request, run.state, actions=actions)
+            else:
+                # 保留操作顺序和结果状态。读件摘录、笔记和写稿参数均可能直接包含原件内容。
+                for item in data['actions']:
+                    if item['kind'] == 'tool':
+                        item.update(arguments={}, result={}, authorization={}, summary='原件或专家已不可用')
     if team_runs.enabled(run.request.get('_expert')):
         data['team_members'] = team_runs.summaries(db, run)
         if not team_runs.retry_possible(data['team_members'], run.state.get('pending_action_id')):
+            data.update(can_retry=False, retry_mode=None)
+    # 仅允许尚未执行任何步骤的普通飞书任务重新起草。原任务、来源及操作许可均不迁移。
+    if (data['status'] == 'failed' and data['last_error_code'] in {
+            'MODEL_AUTH_FAILED', 'MODEL_ACCESS_DENIED', 'MODEL_SECRET_UNAVAILABLE',
+            'MODEL_CONNECTION_FAILED', 'MODEL_CONNECT_TIMEOUT'}
+            and run.request.get('_lark_skill') and source and source.service == 'feishu'
+            and source.action == run.request['_lark_skill'] and not run.expert_release_id
+            and not run.rounds and not actions and not run.state.get('pending_action_id')
+            and not run.state.get('approved_version') and not run.request.get('attachments')):
+        model = db.get(ModelConfig, run.model_config_id)
+        changed = model_stamp(model) != run.model_snapshot
+        data['feishu_redraft'] = {
+            'skill': source.action, 'binding_id': str(source.binding), 'model_id': str(model.id),
+            'model_changed': changed,
+            'workspace_id': (run.request.get('workspace') or {}).get('project_workspace_id'),
+        }
+        if changed:
+            # retry() 要求模型快照完全一致，旧版本的检查点不可继续执行。
             data.update(can_retry=False, retry_mode=None)
     return data
 
@@ -519,6 +774,9 @@ def respond(db, ctx, ident, body):
         fail(403, 'FORBIDDEN', '执行权限已失效')
     if run.revision != body.revision or run.status not in WAITING:
         fail(409, 'TASK_CHECKPOINT_CHANGED', '任务已继续或检查点已改变，请刷新后重试')
+    if '_code' in run.request:
+        from app.modules.agents.code_tasks import respond as respond_code
+        return respond_code(db, run, ctx, body)
     state = copy.deepcopy(run.state)
     pending = state.get('pending', {})
     if run.status == 'waiting_input':
@@ -546,14 +804,43 @@ def respond(db, ctx, ident, body):
         action = db.get(TaskAction, UUID(pending['action_id']))
         if not action or action.run_id != run.id or action.status != 'pending':
             fail(409, 'TASK_CHECKPOINT_CHANGED', '待确认动作已改变')
-        if action.name == 'csv_statistics' and body.decision != 'deny':
+        from app.services import lark_tasks
+        if lark_tasks.requires_confirmation(run, action) and body.decision != 'deny':
             from app.modules.agents.loop_tools import check_access
-
+            if body.decision != 'allow_once':
+                fail(422, 'TASK_RESPONSE_INVALID', '飞书命令与公开检索只支持本次确认')
             try:
                 check_access(db, run, action, ctx.permissions)
             except ModelCallError as error:
                 fail(409, error.code, error.message)
+            if lark_tasks.send_grant_needed(db, run, action):
+                fail(409, 'LARK_SEND_SCOPE_MISSING', failure_message('LARK_SEND_SCOPE_MISSING'))
+            decision = execution_policy.evaluate_action(db, run, action.name, action.arguments, action.id, state=state)
+            if body.confirmation_digest != decision['arguments_sha256'] or decision != action.authorization:
+                fail(409, 'LARK_CONFIRMATION_CHANGED', '账号、命令参数或组织策略已变化，请重新核对')
+        if action.name == 'csv_statistics' and body.decision != 'deny':
+            from app.modules.agents.loop_tools import check_access
+            from app.modules.agents.sandbox_execution import accepting, confirmation
+
+            if not accepting():
+                fail(409, 'SANDBOX_UNAVAILABLE', '沙箱已暂停新尝试，当前仍可拒绝此请求')
+            if body.decision != 'allow_once':
+                fail(422, 'TASK_RESPONSE_INVALID', '隔离计算只支持仅允许这次或拒绝')
+            try:
+                check_access(db, run, action, ctx.permissions)
+            except ModelCallError as error:
+                fail(409, error.code, error.message)
+            decision = execution_policy.evaluate_action(db, run, action.name, action.arguments, action.id, state=state)
+            if decision['decision'] == 'deny':
+                fail(403, 'EXECUTION_POLICY_DENIED', '组织策略禁止此操作')
+            if body.confirmation_digest != confirmation(run, action, decision):
+                fail(409, 'SANDBOX_CONFIRMATION_CHANGED', '确认范围或组织策略已更新，请刷新后重新确认')
+            action.authorization = decision
         if body.decision == 'deny':
+            if action.name == 'lark_cli':
+                state['_explicit_denied'] = True
+            if action.name == 'web_search' and run.request.get('_lark_skill'):
+                state['_lark_search_denied'] = True
             workflow = guided.bound(run.request)
             if workflow and action.name in guided.config(workflow)['optional_tool_keys']:
                 state['_skill_denied_tools'] = sorted(set(state.get('_skill_denied_tools', [])) | {action.name})
@@ -623,6 +910,12 @@ def locked(db, job, *, lock_rows=True):
         raise ModelCallError('TASK_ACCESS_REVOKED', '任务使用权限已撤销或会话已归档')
     from app.modules.agents import task_files
     task_files.validate(db, run, allowed)
+    if run.request.get('_integration') or run.request.get('_connector_grant'):
+        from app.services.integration_access import validate
+        validate(db, run, allowed)
+    if '_code' in run.request:
+        from app.modules.agents.code_tasks import require_active
+        require_active(db, run, allowed)
     if run.request.get('handoff'):
         from app.services.evidence_handoffs import validate_run
         validate_run(db, run)
@@ -650,6 +943,20 @@ def locked(db, job, *, lock_rows=True):
 def snapshot(job):
     with SessionFactory.begin() as db:
         run, task, allowed = locked(db, job)
+        if '_code' in run.request or task.execution_class != 'standard':
+            raise ModelCallError('CODE_SCOPE', '代码任务不得进入普通任务循环')
+        if run.request.get('_selection', {}).get('action') == 'csv_statistics':
+            if run.request.get('_sandbox_input', {}).get('protocol') != 2 or not run.permission_snapshot:
+                raise ModelCallError('SANDBOX_PROFILE_CHANGED', '旧任务缺少新版隔离配置，请新建任务')
+            run.status = 'running'
+            pending_id = run.state.get('pending_action_id')
+            row = db.get(TaskAction, UUID(pending_id)) if pending_id else None
+            if pending_id and (not row or row.run_id != run.id or row.name != 'csv_statistics'):
+                raise ModelCallError('TASK_ACTION_CHANGED', '隔离计算动作已变化')
+            return {'id': str(run.id), 'state': copy.deepcopy(run.state), 'request': run.request,
+                    'rounds': run.rounds, 'round_limit': round_limit(run.state),
+                    'pending': {'id': row.id, 'kind': row.kind, 'name': row.name, 'arguments': row.arguments,
+                                'result': row.result, 'status': row.status} if row else None}
         model = db.get(ModelConfig, run.model_config_id)
         if not model or not model.is_enabled or model.model_type != 'chat' or model_stamp(model) != run.model_snapshot:
             raise ModelCallError('TASK_MODEL_CHANGED', '模型配置已修改或停用，请新建任务')
@@ -691,17 +998,40 @@ def snapshot(job):
                     record_search_health(state, previous.arguments, previous.result, previous.status == 'failed')
             state.setdefault('search_health', {})
             run.state = state
+        from app.modules.agents import idea_mining
         from app.modules.agents.loop_memory import durable_context
+        expert = run.request.get('_expert')
         durable = durable_context(db.scalars(select(TaskAction).where(TaskAction.run_id == run.id,
             TaskAction.org_id == run.org_id, TaskAction.owner_id == run.owner_id,
             TaskAction.status == 'completed', TaskAction.name.in_(['web_search', 'save_markdown', 'reflect', 'write_document_section', 'assemble_document', 'read_file', 'record_material_note']))
-            .order_by(TaskAction.position)))
+            .order_by(TaskAction.position)), literature=idea_mining.enabled(expert))
+        if coverage := research_coverage.report(run.request, run.state, progress=durable['file_read_progress']):
+            durable['research_coverage'] = research_coverage.for_model(coverage)
         if durable['material_sources']:
             run.state = {**run.state, '_has_material_evidence': True}
-        expert = run.request.get('_expert')
         scope, allowed_sources = guided.policy_tools(db, run.org_id, run.request, run.state)
         tools, agents, skills = available(db, run.org_id, allowed, profile=expert, tool_scope=scope,
                                           discover_catalog='_auto_skill_candidates' not in run.request)
+        request_data = run.request
+        if run.request.get('_lark_skill'):
+            from app.services import integration_access, lark_tasks
+            # 历史任务恢复时同样保留飞书交付路径。检索结束不要求另建本地文档。
+            run.state = {**run.state, '_lark_delivery': True}
+            tools, request_data = lark_tasks.capabilities(db, run, integration_access.validate(db, run, allowed))
+            agents, skills = [], []
+            if run.state.get('closing'):
+                tools = []
+        elif run.request.get('_integration'):
+            from app.services.integration_access import model_request
+            request_data = model_request(db, run, allowed)
+            tools, agents, skills = [], [], []
+        elif run.request.get('_connector_grant'):
+            from app.services.connector_tasks import capabilities, validate_grant
+            tools, connector = capabilities(validate_grant(db, run, allowed))
+            agents, skills = [], []
+            request_data = {'content': run.request['content'], 'history': [], 'connector': connector}
+            if run.state.get('closing'):
+                tools = []
         if '_auto_skill_candidates' in run.request:
             from app.modules.skills.discovery import allowed_candidate
 
@@ -715,6 +1045,9 @@ def snapshot(job):
             tools = [tool for tool in tools if tool['name'] not in {'execute_skill', 'read_package_resource'}
                      and (tool['name'] != 'load_skill' or skills)]
         tools = [tool for tool in tools if research_budget.allowed_tool(run.state, tool['name'])]
+        if funding_policy.assisted(run.request, run.state):
+            tools = [tool for tool in tools if tool['name'] in funding_policy.AUXILIARY_TOOLS]
+            agents = []
         if research_budget.materialization_required(run.state):
             agents, skills = [], []
         if run.state.get('closing'):
@@ -775,7 +1108,7 @@ def snapshot(job):
             'skill_workflow': workflow_context, 'loaded_skill_resources': list(reversed(list(resources.values())[:4])),
             'selected_material': turn_capabilities.material_context(db, run)
                 if run.request.get('_selection', {}).get('action') in {'execute_skill', 'delegate'} else '',
-            'request': run.request, 'rounds': run.rounds, 'round_limit': round_limit(run.state), 'permissions': allowed, 'tools': tools, 'agents': agents, 'skills': skills,
+            'request': request_data, 'rounds': run.rounds, 'round_limit': round_limit(run.state), 'permissions': allowed, 'tools': tools, 'agents': agents, 'skills': skills,
             'connection': ModelConnection(model.provider, 'chat', model.base_url, model.model_name,
                                           model.temperature, min(model.max_tokens, 8192), secret,
                                           context_window_tokens=model.context_window_tokens),
@@ -911,16 +1244,26 @@ def apply_action(job, action):
                 state.pop('pending', None)
                 run.status, run.stage = 'running', 'executing'
         elif action.action == 'focus_tools':
+            if run.request.get('_integration'):
+                raise ModelCallError('TASK_INVALID_ACTION', '本任务仅使用所选外部材料，不可再选择工具')
             if (state.get('protocol_version', 1) < 2
                     or not state.get('approved_version') or state['approved_version'] != state['plan_version']):
                 raise ModelCallError('TASK_PLAN_REQUIRED', '须先确认计划，再选择执行能力')
             from app.modules.agents.coordinator_capabilities import select_focus
             from app.modules.agents.loop_tools import available
             scope, _ = guided.policy_tools(db, run.org_id, run.request, state)
-            tools, _, _ = available(db, run.org_id, allowed, profile=run.request.get('_expert'), tool_scope=scope)
+            if run.request.get('_connector_grant'):
+                from app.services.connector_tasks import capabilities, validate_grant
+                tools, _ = capabilities(validate_grant(db, run, allowed))
+            else:
+                tools, _, _ = available(db, run.org_id, allowed, profile=run.request.get('_expert'), tool_scope=scope)
             select_focus(state, action.arguments, tools)
         # 工具、委派和审阅先登记为持久动作；动作获准并领取后才会产生外部调用。
         elif action.action in {'tool', 'delegate', 'reflect'}:
+            if run.request.get('_connector_grant') and action.action == 'reflect' and not state.get('_github_list_read'):
+                raise ModelCallError('TASK_REVIEW_REQUIRED', '请先读取所选仓库的 PR 列表再审阅')
+            if run.request.get('_integration') and not run.request.get('_lark_skill') and action.action != 'reflect':
+                raise ModelCallError('TASK_INVALID_ACTION', '本任务只整理所选外部材料，禁止额外工具和委派，请直接审阅并在会话交付')
             if not state.get('approved_version') or state['approved_version'] != state['plan_version']:
                 raise ModelCallError('TASK_PLAN_REQUIRED', '执行前必须先形成清单并由用户确认')
             if state.get('closing'):
@@ -934,6 +1277,10 @@ def apply_action(job, action):
                     state['closing_reviews'] = state.get('closing_reviews', 0) + 1
             from app.modules.agents.loop_tools import validate_action
             arguments = validate_action(db, run, action, allowed)
+            if (action.name == 'lark_cli' and (matched := arguments.get('_resolved_skill'))
+                    and matched not in state.get('_lark_loaded', [])):
+                state['_lark_loaded'] = sorted({*state.get('_lark_loaded', []), matched})
+                event(db, run, 'feishu_skill_loaded', {'message': f'已按本次命令加载飞书技能 {matched}'})
             if action.action == 'reflect' and state.get('protocol_version', 1) >= 2:
                 documents = list(db.scalars(select(TaskAction).where(TaskAction.run_id == run.id,
                     TaskAction.org_id == run.org_id, TaskAction.owner_id == run.owner_id,
@@ -971,8 +1318,12 @@ def apply_action(job, action):
                 run.status, run.stage = 'waiting_tool', 'permission'
                 state['pending'] = {'action_id': str(row.id), 'name': row.name,
                                     'summary': action.summary, 'arguments': action.arguments, 'reason': row.authorization['reason'], 'authorization': row.authorization}
+                from app.services import lark_tasks
+                if lark_tasks.requires_confirmation(run, row):
+                    state['pending'].update(lark_tasks.approval_card(row))
                 if row.name == 'csv_statistics':
-                    state['pending']['allowed_decisions'] = ['allow_once', 'deny']
+                    from app.modules.agents.sandbox_execution import pending_card
+                    state['pending'].update(pending_card(run, row))
             else:
                 run.stage = 'reflecting' if action.action == 'reflect' else 'executing'
         elif action.action == 'update_tasks':
@@ -1059,13 +1410,22 @@ def start_action(job):
         from app.modules.agents.loop_tools import check_access
         check_access(db, run, row, allowed)
         row.authorization = execution_policy.authorize_task(db, run, row, allowed)
+        if row.name == 'lark_cli' and row.authorization['decision'] == 'allow':
+            from app.services import lark_tasks
+            if lark_tasks.is_message(row):
+                lark_tasks.recheck_sender(db, run, row)
+                row.authorization = execution_policy.authorize_task(db, run, row, allowed)
         if row.authorization['decision'] == 'ask':
             row.status = 'pending'
             run.state = {**run.state, 'pending': {'action_id': str(row.id), 'name': row.name,
                 'summary': row.arguments['summary'], 'arguments': {k:v for k,v in row.arguments.items() if not k.startswith('_')},
                 'reason': row.authorization['reason'], 'authorization': row.authorization}}
+            from app.services import lark_tasks
+            if lark_tasks.requires_confirmation(run, row):
+                run.state['pending'].update(lark_tasks.approval_card(row))
             if row.name == 'csv_statistics':
-                run.state['pending']['allowed_decisions'] = ['allow_once', 'deny']
+                from app.modules.agents.sandbox_execution import pending_card
+                run.state['pending'].update(pending_card(run, row))
             run.status, run.stage, run.revision = 'waiting_tool', 'permission', run.revision + 1
             task.status, task.lease_token, task.lease_until = 'waiting', None, None
             event(db, run, 'permission_required', {'message': '当前动作需要确认授权范围', 'reason': row.authorization['reason'], 'authorization': row.authorization})
@@ -1123,6 +1483,7 @@ def finish_action(job, ident, result, error=False):
             state['_attachments_prepared'] = list(dict.fromkeys([
                 *state.get('_attachments_prepared', []), str(row.arguments['file_id'])]))
         if row.kind == 'tool' and row.name == 'read_file' and not error:
+            funding_policy.record_attachment_title(run.request, state, result)
             digest = result.get('sha256') or result.get('content_sha256')
             if result.get('entry_id') and digest:
                 evidence = {'entry_id': result['entry_id'], 'file_id': result['file_id'], 'sha256': digest}
@@ -1144,7 +1505,17 @@ def finish_action(job, ident, result, error=False):
                         'research': research_budget.progress(state)})
         observation = {'id': str(ident), 'kind': row.kind, 'name': row.name,
                        'result': json.dumps(result, ensure_ascii=False)}
-        if row.name == team_runs.TOOL:
+        if row.name in {'lark_reference', 'lark_cli'} and run.request.get('_lark_skill') and not error:
+            if row.name == 'lark_reference' and result.get('path') == 'SKILL.md' and result.get('offset') == 0:
+                state['_lark_loaded'] = sorted(set(state.get('_lark_loaded', [])) | {result['key']})
+        elif row.name in {'github_list_open_prs', 'github_get_pr_summary'} and run.request.get('_connector_grant'):
+            # Keep bounded PR results as valid JSON even with long titles.
+            if row.name == 'github_list_open_prs' and not error:
+                state['_github_list_read'] = True
+                state['_github_pr_numbers'] = sorted(
+                    set(state.get('_github_pr_numbers', [])) | {pr['number'] for pr in result['items']}
+                )
+        elif row.name == team_runs.TOOL:
             observation['result'] = team_runs.coordinator_result(result)
         elif row.kind == 'tool' and row.name in {'web_search', 'read_package_resource', 'read_file'}:
             from app.modules.agents.loop_model import observation_context
@@ -1160,7 +1531,8 @@ def finish_action(job, ident, result, error=False):
             else:
                 state.pop('reviewed_file', None)
             state['review_failures'] = 0 if state['reviewed'] else state.get('review_failures', 0) + 1
-        if result.get('file'):
+        if result.get('file') and not (row.name == 'export_document' and any(
+                item['id'] == result['file']['id'] for item in state['artifacts'])):
             state['artifacts'] = state['artifacts'] + [result['file']]
         if state.get('protocol_version', 1) >= 2:
             runtime = refresh_runtime(state)
@@ -1199,6 +1571,8 @@ def finish_action(job, ident, result, error=False):
             for item in state['tasks']:
                 item['status'] = 'completed'
             publish_completion(db, run, task, state, turn_capabilities.delivery(row, result), '所选能力已完成', selected_action=row.id)
+            return run.status
+        if row.kind == 'reflect' and not error and _complete_close_reading_review(db, run, task, state, allowed):
             return run.status
         if complete_reviewed(db, run, task, state):
             return run.status
@@ -1242,9 +1616,14 @@ def finish_error(job, code, details=None):
         if run.state.get('pending_action_id'):
             pending = db.get(TaskAction, UUID(run.state['pending_action_id']))
             if pending and pending.status == 'running':
+                # A worker can stop after the CLI submitted a write but before its receipt was saved.
+                if (pending.name == 'lark_cli' and pending.result.get('_lark_dispatched')
+                        and code not in {'INTEGRATION_REVOKED', 'LARK_DENIED', 'INTEGRATION_CHECK_FAILED'}):
+                    run.last_error_code = code = 'LARK_OUTCOME_UNKNOWN'
+                    pending.result = {**pending.result, 'external_outcome': 'external_outcome_unknown'}
                 pending.status = 'failed'
                 pending.result = {**pending.result, 'code': code, 'error': '本步骤未完成，保留已有检查点'}
-                if pending.name == 'csv_statistics':
+                if pending.name in {'csv_statistics', 'run_python', 'inspect_inputs'}:
                     from app.models.tasks import TaskSandboxAttempt
 
                     attempt = db.scalar(select(TaskSandboxAttempt).where(TaskSandboxAttempt.action_id == pending.id,
@@ -1260,12 +1639,16 @@ def finish_error(job, code, details=None):
         task.status, task.lease_token, task.lease_until = 'failed', None, None
         from app.modules.agents.harness import safe_failure_details
         details = safe_failure_details(details)
-        event(db, run, 'failed', {'code': code, 'message': failure_message(code), **({'details': details} if details else {})})
-        sync_message(db, run)
+        message = failure_message(code, details)
+        event(db, run, 'failed', {'code': code, 'message': message, **({'details': details} if details else {})})
+        sync_message(db, run, error_message=message)
 
 
 # 显式重试保留已完成步骤与待执行动作，但重新检查模型、权限和预算上限。
 def require_releases(db, run, allowed):
+    if run.request.get('_integration') or run.request.get('_connector_grant'):
+        from app.services.integration_access import guard
+        guard(db,run)
     if skill := run.request.get('_selection', {}).get('_skill') or run.request.get('_default_skill'):
         from app.services.chat_skills import require_snapshot
         require_snapshot(db, run.org_id, skill, allowed)
@@ -1281,9 +1664,8 @@ def retry(db, ctx, ident):
     from app.modules.agents import workspace_scope
     ctx = fresh_actor(db, ctx, 'chat:use', shared=True)
     db.scalar(select(Membership).where(Membership.id == ctx.member.id).with_for_update())
-    previous = own(db, ctx.org_id, ctx.member.id, ident)
-    workspace_scope.active(db, previous.org_id, previous.owner_id, previous.request.get('workspace'), retry=True)
     run = own(db, ctx.org_id, ctx.member.id, ident, True)
+    workspace_scope.active(db, run.org_id, run.owner_id, run.request.get('workspace'), retry=True)
     execution_policy.require_run(db, run, ctx.permissions)
     access.assert_epoch(db, ctx, run)
     require_releases(db, run, ctx.permissions)
@@ -1305,11 +1687,17 @@ def retry(db, ctx, ident):
             team_runs.summaries(db, run), run.state.get('pending_action_id')):
         fail(409, 'TEAM_RETRY_EXHAUSTED', '必需成员或其依赖已达到尝试上限')
     require_queue_capacity(db, ctx.org_id, ctx.member.id)
-    model = db.get(ModelConfig, run.model_config_id)
-    if not model or not model.is_enabled or model_stamp(model) != run.model_snapshot:
-        fail(409, 'TASK_MODEL_CHANGED', '模型已改变，请使用当前配置新建任务')
+    if '_sandbox_input' not in run.request:
+        model = db.get(ModelConfig, run.model_config_id)
+        if not model or not model.is_enabled or model_stamp(model) != run.model_snapshot:
+            fail(409, 'TASK_MODEL_CHANGED', '模型已改变，请使用当前配置新建任务')
+    elif run.request['_sandbox_input'].get('protocol') != 2:
+        fail(409, 'SANDBOX_PROFILE_CHANGED', '旧任务仅可完成收尾，请新建任务')
     task = db.scalar(select(TaskJob).where(TaskJob.run_id == run.id).with_for_update())
     previous_protocol = run.state.get('protocol_version', 1)
+    if '_code' in run.request:
+        from app.modules.agents.code_tasks import resume
+        return resume(db, run, task, ctx)
     run.state = upgrade_state(run.state)
     if previous_protocol < 2:
         event(db, run, 'protocol_upgraded', {'from_version': previous_protocol, 'to_version': 2, 'message': '已适配共享执行协议，保留原任务范围、检查点与工具许可'})
@@ -1342,8 +1730,8 @@ def retry(db, ctx, ident):
         if pending and pending.name == team_runs.TOOL:
             team_runs.resume(db, run, pending.id)
         if pending and pending.name == 'csv_statistics':
-            run.state['_permission_grants'] = [grant for grant in run.state.get('_permission_grants', [])
-                                               if grant.get('action_id') != str(pending.id)]
+            run.state = {**run.state, '_permission_grants': [grant for grant in run.state.get('_permission_grants', [])
+                                                            if grant.get('action_id') != str(pending.id)]}
         if pending and pending.status == 'failed':
             pending.status = 'pending'
     run.status, run.stage, run.finished_at, run.last_error_code = 'queued', 'resuming', None, None

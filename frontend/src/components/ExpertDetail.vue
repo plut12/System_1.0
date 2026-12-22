@@ -4,7 +4,9 @@ import { NButton, NModal } from 'naive-ui'
 import { ArrowUpRight, Bookmark, MessageSquareText } from 'lucide-vue-next'
 import type { AgentDefinition } from '../api/agents'
 import { expertChoice, operationChoices, type CapabilityChoice } from '../api/turnCapabilities'
+import { taskGuide } from '../lib/researchTask'
 import ExpertAvatar from './ExpertAvatar.vue'
+import ResearchTaskForm from './ResearchTaskForm.vue'
 
 const props = defineProps<{
   agent: AgentDefinition
@@ -16,10 +18,15 @@ const props = defineProps<{
 }>()
 const open = defineModel<boolean>('open', { required: true })
 const destination = defineModel<string>('destination', { required: true })
-const emit = defineEmits<{ summon: [example?: number]; save: []; use: [choice: CapabilityChoice] }>()
+const emit = defineEmits<{ summon: [input?: number | string]; save: []; use: [choice: CapabilityChoice] }>()
 const turnOpen = ref(false), destinationInput = ref<HTMLSelectElement>()
 const category = computed(() => props.agent.presentation?.category_label || props.agent.category)
 const description = computed(() => props.agent.presentation?.description || props.agent.description)
+const intro = computed(() => {
+  const text = props.agent.subtitle?.replace(/(?: · )?WorkBuddy [\w.-]+$/, '').trim()
+  return text && ![props.agent.name, props.agent.presentation?.alias, description.value].includes(text) ? text : ''
+})
+const guide = computed(() => taskGuide(props.agent))
 const operations = computed(() => operationChoices(props.agent))
 const stages = computed(() => props.agent.executor_key === 'workbuddy' ? [] : props.agent.steps)
 const abilities = computed(() => props.agent.abilities.filter(ability => ![
@@ -46,6 +53,7 @@ async function expandTurn() {
         <ExpertAvatar :agent="agent" />
         <div>
           <h2>{{ agent.name }}</h2>
+          <p v-if="intro">{{ intro }}</p>
           <p v-if="agent.presentation?.alias && agent.presentation.alias !== agent.name">{{ agent.presentation.alias }}</p>
         </div>
       </div>
@@ -82,8 +90,11 @@ async function expandTurn() {
         <div v-if="agent.presentation?.source_version"><dt>源包版本</dt><dd>{{ agent.presentation.source_version }}</dd></div>
         <div v-else-if="!agent.release_no && agent.version"><dt>定义修订</dt><dd>v{{ agent.version }}</dd></div>
         <div v-if="agent.presentation?.author"><dt>包作者</dt><dd>{{ agent.presentation.author }}</dd></div>
+        <div v-if="guide?.lead"><dt>团队负责人</dt><dd>{{ guide.lead }}</dd></div>
         <div v-if="agent.members?.length"><dt>协作方式</dt><dd>{{ agent.team_execution === 'parallel' ? '受控并行' : '同步委派' }}</dd></div>
       </dl>
+      <ResearchTaskForm v-if="open && canChat && guide" :key="agent.id + ':' + agent.release_id"
+        :guide="guide" :busy="busy" @append="emit('summon', $event)" />
       <section v-if="agent.examples.length" class="expert-detail-section">
         <h3><MessageSquareText :size="17" />从一个问题开始</h3>
         <ul class="expert-detail-examples">

@@ -1,5 +1,5 @@
 /** 产品业务技能接口；不读取开发机上的 Codex skills。 */
-import { api } from './client'
+import { api, authorizedFetch } from './client'
 import type { ExtensionCapability } from './extensions'
 import type { ChatSkill } from './conversation'
 
@@ -18,6 +18,10 @@ export async function listSkills(): Promise<ChatSkill[]> {
   return items
 }
 export const skillDetail = (id: string) => api<ChatSkill & { examples: string[] }>(`/skills/${encodeURIComponent(id)}`)
+export async function fetchSkillIcon(id: string, releaseId: string, signal: AbortSignal) {
+  const response = await authorizedFetch(`/skills/${encodeURIComponent(id)}/icon?release_id=${encodeURIComponent(releaseId)}`, { signal })
+  return response.blob()
+}
 export const setSkillAuto = (id: string, enabled: boolean) => api<{ auto_enabled: boolean }>(
   `/skills/${encodeURIComponent(id)}/preference`, { method: 'PUT', body: JSON.stringify({ auto_enabled: enabled }) })
 /** invokeSkill: 提交明确的技能调用输入，不在前端执行技能中的脚本或动态代码。 */

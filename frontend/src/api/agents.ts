@@ -72,7 +72,17 @@ export const stopManuscript = (id: string) => api<ManuscriptRun>(`/agents/runs/$
 /** retryManuscript: 继续失败运行的未完成步骤，不重新创建另一份文稿任务。 */
 export const retryManuscript = (id: string) => api<ManuscriptRun>(`/agents/runs/${encodeURIComponent(id)}/retry`, { method: 'POST' })
 
+export interface ResearchGuide {
+  code: string
+  lead?: string
+  inputs: string
+  outputs: string
+  choices: { name: string; instruction: string }[]
+  fields?: { key: string; label: string; placeholder: string }[]
+}
+
 export interface AgentDefinition {
+  research_guide?: ResearchGuide
   turn_unavailable_reason?: string | null
   operations?: { key: string; definition_id: string; version: number; release_id?: string | null; stage: string; name: string }[]
   id: string

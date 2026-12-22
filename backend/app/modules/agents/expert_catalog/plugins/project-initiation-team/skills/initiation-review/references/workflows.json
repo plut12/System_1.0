@@ -1,0 +1,21 @@
+{
+  "application": {"jobs":[
+    {"id":"topic","member_key":"project-topic","task":"提取指南硬约束，对照选题、数据与周期列出可行条件和缺口。","context":"","after":[],"required":true},
+    {"id":"literature","member_key":"project-literature","task":"依据研究问题核实指定题录、摘要或原文，注明版本、证据范围和引用缺口。","context":"","after":["topic"],"required":true},
+    {"id":"proposal","member_key":"project-proposal","task":"根据指南逐项列资源授权量、已试编或已完成量、目标下限及拟报数，保留各自位置和单位。","context":"","after":["topic","literature"],"required":true},
+    {"id":"audit","member_key":"project-evidence-audit","task":"逐数复核已有资源、已有实绩和拟议目标是否漏项或混写，检查指南与引文依据。","context":"","after":["topic","literature","proposal"],"required":true}
+  ]},
+  "opening": {"jobs":[
+    {"id":"mandate","member_key":"project-mandate","task":"只按已生效批复提取承诺，若有原申报稿则逐项列出差异及出处。","context":"","after":[],"required":true},
+    {"id":"opening","member_key":"project-opening","task":"对齐获批指标与开题条件、验证步骤、判据及计划证明。","context":"","after":["mandate"],"required":true},
+    {"id":"audit","member_key":"project-evidence-audit","task":"核对批复、任务书和开题摘录的范围、数值与验证口径。","context":"","after":["mandate","opening"],"required":true}
+  ]},
+  "joint": {"jobs":[
+    {"id":"topic","member_key":"project-topic","task":"提取指南硬约束，对照选题、数据与周期列出可行条件和缺口。","context":"","after":[],"required":true},
+    {"id":"literature","member_key":"project-literature","task":"依据研究问题核实指定题录、摘要或原文，注明版本、证据范围和引用缺口。","context":"","after":["topic"],"required":true},
+    {"id":"proposal","member_key":"project-proposal","task":"根据指南逐项列资源授权量、已试编或已完成量、目标下限及拟报数，保留各自位置和单位。","context":"","after":["topic","literature"],"required":true},
+    {"id":"mandate","member_key":"project-mandate","task":"对照申报原文与有效批复，列出获批事项、未采纳设想及差异。","context":"","after":["proposal"],"required":true},
+    {"id":"opening","member_key":"project-opening","task":"对齐获批指标与开题条件、验证步骤、判据及计划证明。","context":"","after":["mandate"],"required":true},
+    {"id":"audit","member_key":"project-evidence-audit","task":"核实申报、批复、开题三阶段是否混用提议和承诺，按编号给出证据和修订意见。","context":"","after":["proposal","mandate","opening"],"required":true}
+  ]}
+}

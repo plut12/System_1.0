@@ -1,6 +1,6 @@
 [project]
 name = "haigong-workspace"
-version = "1.0.1"
+version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115,<1",
@@ -28,3 +28,12 @@ dependencies = [
   "rapidocr-onnxruntime==1.4.4; python_version < '3.13'",
   "onnxruntime==1.31.0; python_version < '3.13'",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<10", "httpx>=0.28,<1", "playwright>=1.50,<2", "pypdf==6.21.1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["current_experts: initialize the organization without restoring retired expert definitions"]
+

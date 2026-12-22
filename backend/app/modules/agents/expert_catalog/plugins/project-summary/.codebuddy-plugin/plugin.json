@@ -1,0 +1,61 @@
+{
+  "name": "project-summary",
+  "version": "1.0.0",
+  "description": "按统计截止日重建适用的任务目标，将实测、成果和偏差逐项对应到证明材料。先形成对账表，经人工复核后再写结论。",
+  "agents": [
+    "./agents/project-summary.md"
+  ],
+  "skills": [
+    "./skills/manuscript-plan",
+    "./skills/manuscript-draft",
+    "./skills/manuscript-review",
+    "./skills/project-source-check",
+    "./skills/result-reconcile",
+    "./skills/summary-evidence"
+  ],
+  "expertType": "agent",
+  "agentName": "project-summary",
+  "displayName": {
+    "zh": "总结报告撰写专家",
+    "en": "Project Summary Report Specialist"
+  },
+  "profession": {
+    "zh": "总结报告撰写专家",
+    "en": "Project Summary Report Specialist"
+  },
+  "displayDescription": {
+    "zh": "按统计截止日重建适用的任务目标，将实测、成果和偏差逐项对应到证明材料。先形成对账表，经人工复核后再写结论。",
+    "en": "Reconcile approved targets with verified results at the reporting cutoff and draft the report after confirmation."
+  },
+  "categoryId": "科研项目",
+  "defaultInitPrompt": {
+    "zh": "请按截至 12 月 1 日已生效的任务书和变更，核对每项指标。把未达标、证据缺失和口径不一致分开，再写总结报告。",
+    "en": "Check each target against the mandate and amendments effective on December 1. Separate missed targets, missing evidence and incompatible measures before drafting."
+  },
+  "plugin": "project-summary",
+  "tags": [
+    "R10",
+    {
+      "zh": "总结报告",
+      "en": "Project summary"
+    },
+    {
+      "zh": "指标对账",
+      "en": "Target reconciliation"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请按截至 12 月 1 日已生效的任务书和变更，核对每项指标。把未达标、证据缺失和口径不一致分开，再写总结报告。",
+      "en": "Check each target against the mandate and amendments effective on December 1. Separate missed targets, missing evidence and incompatible measures before drafting."
+    },
+    {
+      "zh": "编写阶段总结，分列本期新增、截至当日累计和期后事项。按证据去重，说明与任务目标的差距及待核事项。",
+      "en": "Prepare a progress summary with new work, cumulative results and events after the cutoff shown separately."
+    },
+    {
+      "zh": "按已确认的基线和生效变更编写结题总结，附指标对账表及成果证明目录。分别列出实际结果、交付记录和验收依据。",
+      "en": "Prepare a closeout report with reconciled targets and a register of completion, delivery and acceptance evidence."
+    }
+  ]
+}

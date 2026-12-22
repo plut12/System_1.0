@@ -9,6 +9,8 @@ import { changeExpertRelease, listExpertReleases, previewExpertRelease, publishE
 const props = defineProps<{ agent: ManagedDefinition }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const rows = ref<ExpertReleaseRecord[]>([]), current = ref<string | null>(null), page = ref(1)
+const baseline = ref<ExpertReleaseRecord>()
+const publishBlock = ref<string | null>()
 const preview = ref<ReleasePreview>(), tools = ref<string[]>([]), memberIds = ref<string[]>([])
 const teamExecution = ref<TeamExecution>('sequential')
 const busy = ref(false), error = ref(''), previewError = ref(''), notice = ref('')
@@ -23,7 +25,9 @@ let publishId = ''
 async function load() {
   const result = await listExpertReleases(props.agent.id, page.value)
   rows.value = result.items
+  baseline.value = result.current_release ?? result.items.find(item => item.is_current)
   current.value = result.current_release_id
+  publishBlock.value = result.publish_block_reason ?? null
 }
 
 async function action(work: () => Promise<void>) {
@@ -36,6 +40,7 @@ async function action(work: () => Promise<void>) {
 }
 
 async function refreshPreview(selected = preview.value ? tools.value : undefined) {
+  if (publishBlock.value !== null) return
   previewError.value = ''; publishId = ''
   try {
     const result = await previewExpertRelease(props.agent.id, props.agent.version, selected, memberIds.value, teamExecution.value)
@@ -49,21 +54,22 @@ async function refreshPreview(selected = preview.value ? tools.value : undefined
 
 async function open() {
   await load()
-  const baseline = rows.value.find(item => item.is_current)
-  memberIds.value = baseline?.member_release_ids || []
-  teamExecution.value = baseline?.team_execution || 'sequential'
-  if (props.agent.is_enabled && props.agent.is_visible) await refreshPreview(baseline?.tool_keys)
+  preview.value = undefined
+  publishId = ''
+  memberIds.value = baseline.value?.member_release_ids || []
+  teamExecution.value = baseline.value?.team_execution || 'sequential'
+  if (props.agent.is_enabled && props.agent.is_visible) await refreshPreview(baseline.value?.tool_keys)
 }
 
 async function resetMembers() {
   memberIds.value = []
   teamExecution.value = 'sequential'
-  await refreshPreview(rows.value.find(item => item.is_current)?.tool_keys)
+  await refreshPreview(baseline.value?.tool_keys)
 }
 
 function publish() {
   const ready = preview.value
-  if (!ready || draftChanged.value || !publishId) return
+  if (publishBlock.value !== null || !ready || draftChanged.value || !publishId) return
   void action(async () => {
     const result = await publishExpertRelease(props.agent.id, props.agent.version, ready, publishId)
     emit('changed')
@@ -81,7 +87,8 @@ function change(release: ExpertReleaseRecord, operation: 'activate' | 'revoke') 
     revoking.value = undefined; reason.value = ''
     emit('changed')
     notice.value = operation === 'activate' ? '已切换新会话的默认版本' : '已撤回该版本'
-    await load()
+    if (operation === 'activate') await open()
+    else await load()
   })
 }
 
@@ -94,13 +101,15 @@ void action(open)
     :style="{ width: '680px', maxWidth: 'calc(100vw - 28px)' }" :mask-closable="!busy" :close-on-esc="!busy" :closable="!busy" @update:show="value => { if (!value) emit('close') }">
     <p v-if="error" class="inline-error" role="alert">{{ error }} <NButton size="small" text :disabled="busy" @click="action(load)">刷新版本</NButton></p>
     <p v-if="notice" role="status">{{ notice }}</p>
-    <section v-if="agent.is_enabled && agent.is_visible" aria-label="发布当前定义">
+    <p v-if="publishBlock" role="status">{{ publishBlock }}</p>
+    <section v-else-if="publishBlock === null && agent.is_enabled && agent.is_visible" aria-label="发布当前定义">
       <p>定义修订 {{ agent.version }}。发布会固定角色、关联 Skill 与工具范围。</p>
       <p v-if="previewError" class="inline-error" role="alert">{{ previewError }}</p>
       <NButton v-if="previewError && !preview && memberIds.length" size="small" :disabled="busy" @click="action(resetMembers)">清空成员并重新预览</NButton>
       <template v-if="preview">
         <NFormItem label="允许调用的工具">
-          <NSelect v-model:value="tools" multiple filterable :disabled="busy" :options="preview.tool_options.map(item => ({ value: item.key, label: item.key }))" />
+          <NSelect v-model:value="tools" multiple filterable :disabled="busy" :options="preview.tool_options.map(item => ({ value: item.key, label: item.key.startsWith('external_') ? item.description : item.key }))" />
+          <p v-if="tools.some(key => key.startsWith('external_'))">仅允许读取成员在本次任务中明确选定的单份资料。成员仍需连接个人账号，并使用组织批准的模型。</p>
         </NFormItem>
         <p v-if="preview.skills.length">关联 Skill：{{ preview.skills.map(skill => `${skill.name} v${skill.version}`).join('、') }}</p>
         <NFormItem v-if="preview.source_kind === 'native'" label="团队成员发布版本">
@@ -115,8 +124,9 @@ void action(open)
         <NButton v-if="draftChanged || !publishId" :disabled="busy" @click="action(() => refreshPreview(tools))">预览变更</NButton>
         <NButton v-else type="primary" :loading="busy" @click="publish">发布为默认版本</NButton>
       </template>
-      <NButton v-else :loading="busy" @click="action(() => refreshPreview(rows.find(item => item.is_current)?.tool_keys))">预览当前定义</NButton>
+      <NButton v-else :loading="busy" @click="action(() => refreshPreview(baseline?.tool_keys))">预览当前定义</NButton>
     </section>
+    <p v-else-if="publishBlock === null">需先启用并显示该专家，才可预览工具、团队设置与新版本。</p>
     <section aria-label="版本记录" class="expert-release-history">
       <h3>版本记录</h3>
       <p v-if="!busy && !rows.length">尚未发布版本。</p>

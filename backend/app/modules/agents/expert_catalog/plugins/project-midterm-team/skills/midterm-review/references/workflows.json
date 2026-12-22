@@ -1,0 +1,10 @@
+{
+  "midterm": {"jobs":[
+    {"id":"baseline","member_key":"project-mandate","task":"提取截止日生效的指标、版本、单位、期限及变更依据，标出未生效事项。","context":"","after":[],"required":true},
+    {"id":"method","member_key":"project-opening","task":"逐项核开题的计入、排除、验证规则及与基线的差异。","context":"","after":["baseline"],"required":true},
+    {"id":"events","member_key":"project-docs","task":"按日期与事项编号分列申请、决定、生效变更和实施记录，明确来源。","context":"","after":[],"required":true},
+    {"id":"results","member_key":"project-analysis","task":"按原始核定行分别照录上期、本期新增、累计、差额及期后数，保留单位和已核实口径，不重算。","context":"","after":["baseline","method"],"required":true},
+    {"id":"progress","member_key":"project-progress","task":"按时段分列上期数、本期新增、累计、期后量，对照生效目标和核定差额，不用申请替换基线。","context":"","after":["baseline","events","results"],"required":true},
+    {"id":"audit","member_key":"project-evidence-audit","task":"对照原行检查每个时段与数值，标明变更是否生效，区分申请未批和正式否决。","context":"","after":["baseline","events","results","progress"],"required":true}
+  ]}
+}

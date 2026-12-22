@@ -3,22 +3,37 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
-from starlette.background import BackgroundTask
+from pydantic import Field
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
+from starlette.background import BackgroundTask
 
 from app.api.deps import CTX, DB, require
-from app.core.errors import fail
 from app.core.config import get_settings
 from app.core.db import set_org
+from app.core.errors import fail
 from app.core.secrets import SecretConfigurationError, decrypt_api_key, encrypt_api_key
 from app.integrations.models import ModelCallError, ModelConnection, test_connection
 from app.models.entities import Conversation, ModelConfig, Organization
 from app.schemas import ModelConfigIn
+from app.services import definition_catalog, integration_access
 from app.services.audit import audit
+from app.services.authorization import fresh_actor
 from app.services.model_tests import acquire_test, release_test, test_events
 
 router = APIRouter(prefix="/model-configs", tags=["模型配置"])
+
+
+class ModelEdit(ModelConfigIn):
+    reapprove_feishu_revision: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
+
+
+def feishu_scope(db, ctx):
+    policy = integration_access.policy_row(db, ctx.org_id, 'feishu')
+    if not policy or not policy.enabled:
+        return None, None
+    from app.integrations import work_apps
+    return policy, work_apps.services().get('feishu')
 
 
 # 输出模型配置的可展示字段及是否已配置密钥，永不回显密钥明文或密文。
@@ -80,7 +95,17 @@ def list_configs(db: DB, ctx: CTX):
     require(ctx, "models:manage")
     rows = db.scalars(select(ModelConfig).where(ModelConfig.org_id == ctx.org_id).order_by(
         ModelConfig.model_type, ModelConfig.is_default.desc(), ModelConfig.created_at))
-    return {"items": [config_dict(item) for item in rows], "testing_available": True, "providers": ["ollama", "api"],
+    policy, service = None, None
+    if ({'agents:manage', 'skills:manage', 'agents:use'}.issubset(ctx.permissions)
+            and definition_catalog.is_admin(db, ctx.org_id, ctx.member.id)):
+        policy, service = feishu_scope(db, ctx)
+    items = []
+    for item in rows:
+        entry = config_dict(item)
+        if renewal := integration_access.feishu_model_renewal(policy, service, item):
+            entry['feishu_renewal'] = renewal
+        items.append(entry)
+    return {"items": items, "testing_available": True, "providers": ["ollama", "api"],
             "test_timeout_seconds": get_settings().model_request_timeout_seconds}
 
 
@@ -99,12 +124,33 @@ def create_config(body: ModelConfigIn, request: Request, db: DB, ctx: CTX):
 
 # 锁定配置后应用修改和默认状态，保留历史运行引用。
 @router.patch("/{config_id}")
-def update_config(config_id: UUID, body: ModelConfigIn, request: Request, db: DB, ctx: CTX):
+def update_config(config_id: UUID, body: ModelEdit, request: Request, db: DB, ctx: CTX):
     require(ctx, "models:manage")
+    if body.reapprove_feishu_revision:
+        ctx = fresh_actor(db, ctx, 'models:manage')
+        require(ctx, 'agents:use')
+        for kind in ('agents', 'skills'):
+            definition_catalog.require_admin(db, ctx, kind)
     lock_configs(db, ctx)
     item = own_config(db, ctx, config_id)
+    if body.reapprove_feishu_revision:
+        policy, service = feishu_scope(db, ctx)
+        renewal = integration_access.feishu_model_renewal(policy, service, item)
+        if not renewal or renewal['revision'] != body.reapprove_feishu_revision:
+            fail(409, 'INTEGRATION_CHANGED', '模型或飞书开放范围已变化，请刷新并重新核对')
+        if (not body.api_key or not body.api_key.get_secret_value().strip() or not body.is_enabled
+                or (item.provider, item.model_type, item.base_url, item.model_name)
+                != (body.provider, body.model_type, body.base_url, body.model_name)):
+            fail(422, 'INTEGRATION_SCOPE', '仅可在更换同一模型的密钥时确认原飞书范围')
     apply_config(db, ctx, body, item)
     db.flush()
+    if body.reapprove_feishu_revision:
+        # 只更新此目标的模型版本。服务版本、个人连接、其他模型和历史任务都保持原样。
+        policy.models = {**policy.models, str(item.id): integration_access.model_revision(item)}
+        audit(db, ctx, request, 'integration.model_reapproved', 'integration', 'feishu', {
+            'model_id': str(item.id), 'same_endpoint': True, 'connection_preserved': True,
+            'actions_count': len(policy.actions),
+        })
     audit(db, ctx, request, "model_config.update", "model_config", item.id, audit_fields(body))
     return config_dict(item)
 

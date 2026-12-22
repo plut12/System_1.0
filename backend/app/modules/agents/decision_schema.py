@@ -121,7 +121,10 @@ class DecisionSchema:
             agents = [item for item in snapshot.get('agents', [])
                       if not (reviewing and delivery and item['key'] == 'reviewer')]
             from app.services.team_runs import enabled as parallel_team_enabled
-            if agents and not materialize and not parallel_team_enabled(snapshot.get('request', {}).get('_expert')):
+            if 'delegate_team' in self.allowed_tool_names:
+                # 并行工具也需要真实 member_key。只展示经权限检查的成员，不开放单人委派分支。
+                self.allowed_agent_keys = {item['key'] for item in snapshot.get('agents', [])}
+            elif agents and not materialize and not parallel_team_enabled(snapshot.get('request', {}).get('_expert')):
                 self.allowed_agent_keys = {item['key'] for item in agents}
                 from app.modules.agents.loop_tools import Delegate
                 definitions['DelegateArguments'] = _schema(Delegate.model_json_schema())

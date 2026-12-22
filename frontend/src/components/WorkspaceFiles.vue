@@ -256,7 +256,7 @@ function goToSource(item: WorkspaceEntry) {
       }
     "
   >
-    <NDrawerContent :title="current?.name || space.name" closable>
+    <NDrawerContent :title="current?.name || space.name" header-class="ws-files-header" closable>
       <div v-if="canRead" class="ws-actions">
         <NButton size="small" :type="tab === 'files' ? 'primary' : 'default'" @click="tab = 'files'">
           空间文件
@@ -446,7 +446,7 @@ function goToSource(item: WorkspaceEntry) {
       }}
     </p>
     <template #footer>
-      <div class="ws-actions">
+      <div class="ws-modal-actions">
         <NButton @click="action = ''">取消</NButton>
         <NButton
           v-if="action !== 'link'"
@@ -464,7 +464,7 @@ function goToSource(item: WorkspaceEntry) {
     :show="!!preview"
     preset="card"
     :title="preview?.name"
-    class="ws-preview"
+    class="ws-modal ws-preview"
     @update:show="
       (v) => {
         if (!v) preview = undefined
@@ -504,6 +504,11 @@ function goToSource(item: WorkspaceEntry) {
   padding: 8px 0;
   border-bottom: 1px solid var(--border-soft);
   flex-wrap: wrap;
+}
+.ws-entries li > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ws-entry-main {
   flex: 1;

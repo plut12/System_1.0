@@ -13,6 +13,7 @@ export interface ExecutionStep {
   output?: Record<string, unknown>
   content?: string
   file?: Attachment
+  sources?: { href: string; title: string; note: string }[]
 }
 
 export const executionLabels: Record<ExecutionState, string> = {
@@ -27,6 +28,10 @@ export const taskPhaseLabels: Record<TaskPhase, string> = {
   planning: '规划阶段', executing: '执行阶段', reviewing: '审阅阶段',
 }
 export const toolNames: Record<string, string> = {
+  lark_cli: '执行飞书 CLI 命令', lark_reference: '读取飞书技能参考',
+  github_list_open_prs: '查看 GitHub 开放 PR', github_get_pr_summary: '读取 GitHub PR 详情',
+  sandbox_code: '沙箱编程', csv_statistics: 'CSV 统计', inspect_inputs: '检查输入文件', save_script: '保存脚本',
+  read_script: '读取脚本', run_python: '执行 Python 脚本', inspect_outputs: '检查结果文件', propose_delivery: '提交交付清单',
   read_knowledge_excerpt: '读取知识引文', record_material_note: '保存材料笔记', web_search: '公开资料检索', list_files: '查看文件空间', read_file: '读取文件', save_markdown: '保存 Markdown',
   execute_skill: '调用 Skill', export_document: '导出文稿', reflect: '独立反思检查',
   research: '资料分析子代理', reviewer: '审阅子代理', delegate_team: '团队成员委派',
@@ -81,10 +86,68 @@ export function chatExecutionSteps(message: ChatMessage): ExecutionStep[] {
   return steps
 }
 
+// 外部标题按纯文本显示，链接只接受目标仓库同一 PR 的 GitHub 地址。
+function githubEvidence(action: TaskRun['actions'][number]) {
+  const result = action.result
+  if (action.status !== 'completed' || typeof result.repository !== 'string'
+    || !/^[\w-]+\/[\w.-]+$/.test(result.repository) || /\/\.{1,2}$/.test(result.repository)) return {}
+  const listing = action.name === 'github_list_open_prs'
+  const data = listing ? result.items : [result]
+  if (!Array.isArray(data)) return {}
+  const sources = data.flatMap(item => {
+    if (!item || !Number.isSafeInteger(item.number) || item.number < 1 || typeof item.title !== 'string') return []
+    const href = `https://github.com/${result.repository}/pull/${item.number}`
+    if (item.url !== href) return []
+    const note = [typeof item.author === 'string' ? item.author : '']
+    const updated = typeof item.updated_at === 'string' ? Date.parse(item.updated_at) : NaN
+    if (Number.isFinite(updated)) note.push('更新于 ' + new Date(updated).toLocaleString())
+    if ([item.additions, item.deletions, item.changed_files].every(v => Number.isSafeInteger(v) && v >= 0))
+      note.push(`${item.changed_files} 个文件，+${item.additions} / −${item.deletions}`)
+    return [{ href, title: `#${item.number} ${item.title}`, note: note.filter(Boolean).join(' · ') }]
+  })
+  const fetched = typeof result.fetched_at === 'string' ? Date.parse(result.fetched_at) : NaN
+  const description = [result.repository, Number.isFinite(fetched) ? '查询于 ' + new Date(fetched).toLocaleString() : '',
+    listing && Number.isInteger(result.page) ? '第 ' + result.page + ' 页' : '',
+    listing && result.has_more ? '还有更多结果' : '', listing && !data.length ? '本页没有开放的 PR' : '']
+  return { description: description.filter(Boolean).join(' · '), sources }
+}
+
 // 将规划运行的动作、阶段和审批状态整理为时间线，保留动作与产物的对应关系。
 export function taskExecutionSteps(run: TaskRun): ExecutionStep[] {
   // 依据动作结果关联产物，构造可展示的执行步骤。
   return run.actions.map(action => {
+    // 脚本另经授权按需查看。时间线仅展示回执，不展开脚本、样本或临时文件。
+    if (run.code) {
+      const version = action.result.version ?? action.arguments?.version
+      const { code, error_line, verified, count } = action.result
+      const details = [
+        Number.isSafeInteger(version) ? `脚本 v${version}` : '',
+        typeof code === 'string' && /^(?:CODE|SANDBOX)_[A-Z_]{1,70}$/.test(code) ? code : '',
+        Number.isSafeInteger(error_line) ? `第 ${error_line} 行` : '',
+        verified === true && action.status === 'completed' && action.name === 'run_python' && Number.isSafeInteger(count)
+          ? `已校验 ${count} 份候选文件` : '',
+      ]
+      // 只把清单中的名字与公开回执中的整数行列数进行比对，拒绝透传原始探查结果。
+      const inspected = action.result.inspected
+      if (action.name === 'run_python' && Array.isArray(inspected)) {
+        for (const check of run.code.checks || []) {
+          const metrics = inspected.find(row => row?.slot === check.name)?.metrics
+          if (!metrics) continue
+          const values: string[] = []
+          if (check.rows != null && Number.isSafeInteger(metrics.rows)) values.push(`${metrics.rows} 行数据`)
+          if (check.columns != null && Number.isSafeInteger(metrics.columns)) values.push(`${metrics.columns} 列`)
+          if (values.length) details.push(`${check.name} 实测 ${values.join('，')}`)
+        }
+      }
+      return { id: action.id, title: toolNames[action.name] || '编程任务',
+        state: action.status === 'pending' && run.status === 'waiting_tool' ? 'waiting' : executionState(action.status, run.status),
+        description: details.filter(Boolean).join(' · ') || undefined }
+    }
+    if (action.name === 'github_list_open_prs' || action.name === 'github_get_pr_summary') {
+      return { id: action.id, title: toolNames[action.name], description: action.summary,
+        state: action.status === 'pending' && run.status === 'waiting_tool' ? 'waiting' : executionState(action.status, run.status),
+        ...githubEvidence(action) }
+    }
     const fileId = action.result.file && typeof action.result.file === 'object' ? (action.result.file as Record<string, unknown>).id : undefined
     const { content, ...output } = action.result
     return { id: action.id, title: `${action.kind === 'delegate' ? '委派专家 · ' : ''}${action.result.skill?.name || toolNames[action.name] || action.name}`,
@@ -96,6 +159,7 @@ export function taskExecutionSteps(run: TaskRun): ExecutionStep[] {
 
 /** 新运行以服务端阶段为准；旧记录只从已有阶段及已确认清单恢复含义。 */
 export function taskPhase(run: TaskRun): TaskPhase | undefined {
+  if (run.code) return run.stage === 'executing' ? 'executing' : undefined
   if (run.state.runtime?.version === 2) return run.state.runtime.phase
   if (['reviewing', 'reflect', 'reflection'].includes(run.stage)) return 'reviewing'
   if (['executing', 'tool', 'delegate', 'permission'].includes(run.stage)) return 'executing'
@@ -130,6 +194,13 @@ export function taskContextSummary(context?: TaskContextBudget): string | undefi
 export function taskFailure(run: TaskRun): { message: string; code: string | null; context?: string; diagnostic?: string } | undefined {
   if (run.status !== 'failed') return undefined
   const explanation: Record<string, string> = {
+    CODE_SCOPE: '编程权限、模型或文件范围已变化，请核对任务范围。',
+    CODE_EXPIRED: '本次编程授权已到期，请重新确认范围。',
+    CODE_INPUT_INVALID: '沙箱无法读取输入文件，请检查文件格式与内容。',
+    CODE_BUDGET: '本次执行或文件预算已用完。',
+    CODE_SNAPSHOT: '脚本或文件版本不一致，任务已停止。',
+    CODE_EXPECTATION_MISMATCH: '生成结果与指定交付清单不一致，请核对文件名和表格行列数。',
+    SANDBOX_CODE_BLOCKED: '上次执行未通过检查，请核对隔离环境和输入文件。',
     TASK_CONTEXT_TOO_LARGE: '当前任务输入超出了应用的上下文预算检查，已保存已有成果。可整理已有资料后重试；若必要要求仍超限，请缩小范围或使用更大上下文的模型新建任务。',
     AGENT_OUTPUT_TRUNCATED: '模型输出达到本阶段长度上限，尚未形成完整结果；已有文件和检查点已保留，可从检查点重试。',
     AGENT_RESPONSE_INCOMPLETE: '模型响应在完成前中断；已有文件和检查点已保留，可检查模型连接后从检查点重试。',
@@ -168,6 +239,7 @@ export function taskModelSummary(metrics?: TaskModelMetrics): string | undefined
 
 // 根据运行的失败阶段和可用恢复方式选择重试按钮的文字。
 export function taskRetryLabel(run: TaskRun): string {
+  if (run.code) return '重新确认后继续'
   return run.retry_mode === 'compact' ? '整理已有资料后重试'
     : run.retry_mode === 'finish' ? '基于现有资料继续收尾'
     : run.retry_mode === 'synthesize' ? '基于已检索资料继续写作' : '从检查点重试'
@@ -175,11 +247,19 @@ export function taskRetryLabel(run: TaskRun): string {
 
 // 结合当前任务阶段、计划项和活动动作，生成用户能核对的进度标签。
 export function taskCurrentLabel(run: TaskRun): string {
+  if (run.code?.unknown) return '执行结果待核查'
+  if (run.code && run.status === 'waiting_tool') return run.state.pending?.name === 'run_python' ? '脚本待批准' : '编程范围待确认'
   if (run.status.startsWith('waiting_') || ['completed', 'failed', 'cancelled'].includes(run.status)) return taskStatusLabels[run.status] || run.status
   // 选取尚在运行或等待处理的动作。
   const active = [...run.actions].reverse().find(action => action.status === 'running' || action.status === 'pending')
   const phase = taskPhase(run), task = taskCurrentTask(run)
   const actionName = active ? active.result.skill?.name || toolNames[active.name] || active.name : undefined
+  if (run.code) {
+    if (run.status === 'queued') return '等待沙箱任务执行'
+    if (active && toolNames[active.name]) return '正在' + toolNames[active.name]
+    const last = run.events.at(-1)
+    return last?.type === 'status' && last.message ? last.message : '正在处理编程任务'
+  }
   if (phase) {
     const phaseMessage = { planning: '正在制定或调整任务清单', executing: '正在协调任务执行', reviewing: '正在核对结果与验收要求' }[phase]
     return `${taskPhaseLabels[phase]} · ${actionName || task || phaseMessage}`

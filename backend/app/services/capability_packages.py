@@ -42,7 +42,8 @@ def catalog_presentation(package: CapabilityPackage, source_name: str | None, ca
                                 if isinstance(manifest.get('author'), dict) else manifest.get('author'))[:96],
             'source_version': package.version, 'source_name': source_name,
             'category_label': category or ('导入专家' if card['category'].split('-')[0].isdigit() else card['category']),
-            'has_avatar': avatar_path(manifest) is not None, 'description': description}
+            'has_avatar': manifest.get('_haigong_import', {}).get('has_avatar', avatar_path(manifest) is not None),
+            'description': description}
 
 
 # 将解析出的包和定义投影为预览数据，标记与组织现有包的冲突。
@@ -60,7 +61,9 @@ def _update_namespace(ident: UUID, data: bytes) -> str:
 
 
 def _update_target(db, ctx, ident: UUID, parsed: dict, *, lock=False) -> Agent:
+    from app.services.expert_releases import require_manual_release
     row = definitions.own(db, Agent, ctx.org_id, ident, lock=lock)
+    require_manual_release(db, row)
     entry = next((item for item in parsed['agents'] if item['is_entry']), None)
     source = own(db, ctx.org_id, row.package_id) if row.package_id else None
     if (not entry or not source or row.executor_key != 'workbuddy' or not row.published_release_id
@@ -91,7 +94,8 @@ def source_skill(db, org_id, name: str, market_source: dict | None = None):
     origin = CapabilityPackage.manifest['_haigong_import']['market_source']
     source = (origin['provider'].as_string() == market_source['provider']) & (
         origin['slug'].as_string() == market_source['slug']) if market_source else (
-        origin['provider'].as_string().is_(None) & (CapabilityPackage.name == name))
+        origin['provider'].as_string().is_(None) & (CapabilityPackage.name == name)
+        & CapabilityPackage.manifest['_haigong_import']['folder_entry'].as_boolean().is_not(True))
     return db.execute(select(Skill, CapabilityPackage).join(CapabilityPackage, Skill.package_id == CapabilityPackage.id)
         .where(Skill.org_id == org_id, CapabilityPackage.org_id == org_id, CapabilityPackage.kind == 'skill',
                source, Skill.deleted_at.is_(None)).order_by(Skill.created_at, Skill.id).limit(1)).first()
@@ -216,15 +220,73 @@ def import_archive(db, ctx, data: bytes, filename: str, namespace: str | None,
         names = [item['key'] for item in parsed[key]]
         if names and not target_skill_id and db.scalar(select(model.id).where(model.org_id == ctx.org_id, model.key.in_(names)).limit(1)):
             fail(409, 'CAPABILITY_DEFINITION_CONFLICT', '生成的定义标识已存在，请选择其他命名空间')
+    row, _ = _store_package(db, ctx, parsed, data, filename, enable=enable, target=target,
+                            skill_draft=skill_draft, market_source=market_source)
+    return {'package': public_package(row), **_definition_refs(db, row), 'warnings': row.warnings,
+            'blockers': row.blockers, 'reused': False, 'target_agent_id': str(target_agent_id) if target_agent_id else None,
+            'target_skill_id': str(target_skill_id) if target_skill_id else None}
+
+
+def store_folder_skill(db, ctx, source, current: Skill | None) -> Skill:
+    """稳定目录 key 决定公共技能身份，包名相同的独立目录可以分开升版。"""
+    bundle = source.skill_package
+    revision = current.version + 1 if current else 1
+    seed = f'skill:{source.key}:{revision}:{source.digest}'.encode()
+    namespace = 'dir-' + hashlib.sha256(seed).hexdigest()[:20]
+    filename = f'{source.key}.zip'
+    parsed = parse_package(bundle.archive, filename, namespace, folder_skill=True)
+    if (parsed['package']['sha256'] != source.digest or parsed['package']['kind'] != 'skill'
+            or len(parsed['skills']) != 1 or parsed['blockers'] or bundle.parsed['blockers']):
+        fail(409, 'CATALOG_FOLDER_CHANGED', '独立技能包或依赖已变化，请重新预览')
+    item = parsed['skills'][0]
+    item['key'] = source.key
+    parsed['warnings'] = list(dict.fromkeys(parsed['warnings'] + bundle.parsed['warnings']))
+    _, skill = _store_package(db, ctx, parsed, bundle.archive, filename, enable=True, target=current,
+                              folder_entry=True, skill_draft=True)
+    return skill
+
+
+def store_folder_plugin(db, ctx, source, current: Agent | None, public_skills: list[Skill], *,
+                        private_permissions: dict[str, list[str]] | None = None) -> Agent:
+    """目录发布已锁定入口、核对来源和整批摘要。每次修订独立保存包内成员和技能。"""
+    plugin = source.plugin
+    if not plugin or plugin.parsed['blockers']:
+        fail(409, 'CATALOG_FOLDER_CHANGED', '插件未通过预览，请重新检查目录')
+    revision = current.version + 1 if current else 1
+    # 同一目录从 A 到 B 再回到 A 时，历史会话仍指向各自原始的成员和资源。
+    seed = f'{source.key}:{revision}:{source.digest}'.encode()
+    namespace = 'dir-' + hashlib.sha256(seed).hexdigest()[:20]
+    filename = f'{source.key}.zip'
+    parsed = parse_package(plugin.archive, filename, namespace)
+    if parsed['package']['sha256'] != source.digest or parsed['blockers']:
+        fail(409, 'CATALOG_FOLDER_CHANGED', '插件内容已变化，请重新预览')
+    entry = next(item for item in parsed['agents'] if item['is_entry'])
+    entry['key'] = source.key
+    _, agent = _store_package(db, ctx, parsed, plugin.archive, filename, enable=True, target=current,
+                              folder_entry=True, public_skills=public_skills, private_permissions=private_permissions)
+    return agent
+
+
+def _store_package(db, ctx, parsed, data, filename, *, enable, target=None, skill_draft=False,
+                   market_source=None, folder_entry=False, public_skills=(), private_permissions=None,
+                   entry_links=None, preload_enabled=False):
+    """归档导入与目录发布共用相同的包、角色、技能和资源映射。由调用方校验来源及权限。"""
+    meta = parsed['package']
+    entry = None
     manifest = copy.deepcopy(parsed['manifest'])
     # 将来源元数据与可编辑的目录指令分开存储。
     manifest['_haigong_import'] = {'agents': [{k: v for k, v in item.items() if k != 'instructions'} for item in parsed['agents']],
         'skills': [{k: v for k, v in item.items() if k != 'instructions'} for item in parsed['skills']],
-        'file_count': meta['file_count'], 'archive_bytes': meta['archive_bytes']}
+        'file_count': meta['file_count'], 'archive_bytes': meta['archive_bytes'], 'has_avatar': parsed['has_avatar']}
+    if folder_entry:
+        manifest['_haigong_import']['folder_entry'] = True
+    if preload_enabled:
+        # 网页修订单独记录预载选择，不获得目录或内置专家包身份。
+        manifest['_haigong_import']['preload_enabled'] = True
     if market_source:
         manifest['_haigong_import']['market_source'] = market_source
     if target:
-        manifest['_haigong_import']['update_target'] = {'id': str(target.id), 'expected_version': expected_version}
+        manifest['_haigong_import']['update_target'] = {'id': str(target.id), 'expected_version': target.version}
     row = CapabilityPackage(id=uuid4(), org_id=ctx.org_id, namespace=meta['namespace'], name=meta['name'],
         version=meta['version'], kind=meta['kind'], sha256=meta['sha256'], filename=PurePosixPath(filename.replace('\\', '/')).name[:160],
         manifest=manifest, files=parsed['files'], warnings=parsed['warnings'], blockers=parsed['blockers'],
@@ -233,8 +295,9 @@ def import_archive(db, ctx, data: bytes, filename: str, namespace: str | None,
     db.flush()
     skills = {}
     for item in parsed['skills']:
-        if target_skill_id:
+        if isinstance(target, Skill):
             target.package_id = row.id
+            target.source_name = item['source_name']
             target.instructions = item['instructions']
             target.name, target.description = item['name'][:64], item['description'][:2000]
             target.version += 1
@@ -244,37 +307,55 @@ def import_archive(db, ctx, data: bytes, filename: str, namespace: str | None,
             package_id=row.id, name=item['name'][:64], description=item['description'][:2000], instructions=item['instructions'],
             stage='custom', is_visible=meta['kind'] == 'skill', is_enabled=enable, is_builtin=False,
             uses_releases=skill_draft,
-            created_by=ctx.member.id, updated_by=ctx.member.id, tool_names=[], required_permissions=[])
+            created_by=ctx.member.id, updated_by=ctx.member.id, tool_names=[],
+            required_permissions=(private_permissions or {}).get(item['source_name'], []))
         db.add(skill)
         skills[item['key']] = skill
     db.flush()
+    if folder_entry and meta['kind'] == 'skill':
+        return row, target if target is not None else skills[parsed['skills'][0]['key']]
     for item in parsed['agents']:
+        presentation = agent_presentation(item, meta, manifest)
         if target and item['is_entry']:
-            target.instructions = item['instructions']
-            target.package_id = row.id
-            target.version += 1
-            target.updated_by = ctx.member.id
-            db.execute(delete(AgentSkill).where(AgentSkill.org_id == ctx.org_id, AgentSkill.agent_id == target.id))
-            db.add_all(AgentSkill(org_id=ctx.org_id, agent_id=target.id, skill_id=skills[key].id, position=index)
-                       for index, key in enumerate(item['skill_keys']))
-            continue
-        agent = Agent(id=uuid4(), org_id=ctx.org_id, key=item['key'], source_name=item['source_name'], package_id=row.id,
-            executor_key='workbuddy', executor_version=1, name=item['name'][:64], description=item['description'][:2000],
-            instructions=item['instructions'], subtitle=(item.get('subtitle', '') + f' · WorkBuddy {meta["version"]}').strip(' ·')[:200],
-            category=item.get('category', '导入专家')[:64], icon='file-pen',
-            tags=_labels(item.get('tags', manifest.get('tags', []))), examples=_labels(item.get('examples', manifest.get('quickPrompts', [])), 2000),
-            abilities=['按角色指令处理任务', '按需读取包内技能和资料，使用本系统允许的工具'],
-            is_visible=bool(item['is_entry']), is_enabled=enable, is_builtin=False,
-            created_by=ctx.member.id, updated_by=ctx.member.id)
-        db.add(agent)
+            agent = target
+            agent.version += 1
+            agent.updated_by = ctx.member.id
+            # 手工导入修订沿用管理员编辑过的卡片，目录发布则以本次清单为准。
+            if folder_entry:
+                for field, value in presentation.items():
+                    setattr(agent, field, value)
+            db.execute(delete(AgentSkill).where(AgentSkill.org_id == ctx.org_id, AgentSkill.agent_id == agent.id))
+        else:
+            agent = Agent(id=uuid4(), org_id=ctx.org_id, key=item['key'], executor_key='workbuddy',
+                executor_version=1, is_visible=bool(item['is_entry']), is_enabled=enable, is_builtin=False,
+                created_by=ctx.member.id, updated_by=ctx.member.id, **presentation)
+            db.add(agent)
+        agent.source_name = item['source_name']
+        agent.package_id = row.id
+        agent.instructions = item['instructions']
         db.flush()
-        linked = item.get('skill_keys', [])
-        db.add_all([AgentSkill(org_id=ctx.org_id, agent_id=agent.id, skill_id=skills[key].id, position=index)
-                   for index, key in enumerate(linked) if key in skills])
+        linked = [skills[key] for key in item['skill_keys']]
+        if item['is_entry']:
+            entry = agent
+            if entry_links is not None:
+                # 网页修订保留管理员选择的顺序，用来源名称将旧包内技能映射至新副本。
+                private = {skill.source_name: skill for skill in skills.values()}
+                linked = [private[link] if isinstance(link, str) else link for link in entry_links]
+            else:
+                linked.extend(public_skills)
+        db.add_all(AgentSkill(org_id=ctx.org_id, agent_id=agent.id, skill_id=skill.id, position=index)
+                   for index, skill in enumerate(linked))
     db.flush()
-    return {'package': public_package(row), **_definition_refs(db, row), 'warnings': row.warnings,
-            'blockers': row.blockers, 'reused': False, 'target_agent_id': str(target_agent_id) if target_agent_id else None,
-            'target_skill_id': str(target_skill_id) if target_skill_id else None}
+    return row, entry
+
+
+def agent_presentation(item, meta, manifest):
+    return dict(name=item['name'][:64], description=item['description'][:2000],
+                subtitle=(item.get('subtitle', '') + f' · WorkBuddy {meta["version"]}').strip(' ·')[:200],
+                category=item.get('category', '导入专家')[:64], icon='file-pen',
+                tags=_labels(item.get('tags', manifest.get('tags', []))),
+                examples=_labels(item.get('examples', manifest.get('quickPrompts', [])), 2000),
+                abilities=['按角色指令处理任务', '按需读取包内技能和资料，使用本系统允许的工具'])
 
 
 # 从清单字段取出有效标签并限制长度，供目录元数据使用。
@@ -299,12 +380,18 @@ def freeze_agent_package(db, agent: Agent) -> dict | None:
         fail(409, 'CAPABILITY_DEPENDENCIES_UNSUPPORTED', '该实现包仍有未接入的必要依赖')
     peers = db.scalars(select(Agent).where(Agent.org_id == agent.org_id, Agent.package_id == package.id,
         Agent.is_enabled, Agent.deleted_at.is_(None)).order_by(Agent.key))
-    role_meta = next((item for item in package.manifest.get('_haigong_import', {}).get('agents', [])
+    meta = package.manifest.get('_haigong_import', {})
+    role_meta = next((item for item in meta.get('agents', [])
                       if item['source_name'] == agent.source_name), {})
+    # 仅固定名称。每份规程只保存在技能快照中，避免按成员重复复制正文。
+    preloads = {item['source_name']: list(dict.fromkeys(item['preload_skills']))
+                for item in meta.get('agents', []) if item.get('preload_skills')} if (
+                    meta.get('folder_entry') or meta.get('preload_enabled')) else {}
     members = (package.manifest.get('teamInfo') or {}).get('memberAgents') or []
     return {'id': str(package.id), 'name': package.name, 'version': package.version, 'namespace': package.namespace,
         'sha256': package.sha256, 'agent_name': agent.source_name, 'expert_type': package.kind,
         'resources': copy.deepcopy(package.files), 'preload_skills': role_meta.get('preload_skills', []), 'member_names': members,
+        **({'role_preloads': preloads} if preloads else {}),
         'warnings': list(package.warnings), 'blockers': list(package.blockers),
         'agents': [{'id': str(peer.id), 'key': peer.key, 'name': peer.name, 'source_name': peer.source_name,
                     'instructions': peer.instructions, 'version': peer.version} for peer in peers]}

@@ -164,6 +164,10 @@ def model_option(item):
 def usable_model(db, ctx, model_id):
     if model_id is None:
         return None
+    if str(model_id) == get_settings().sandbox_code_desktop_model:
+        from app.modules.agents.code_tasks import desktop_admin
+        if 'execution:sandbox_code' not in ctx.permissions or not desktop_admin(db, ctx.org_id, ctx.member.id):
+            fail(403, 'CODE_SCOPE', '本机编程模型仅限指定组织的管理员')
     item = db.scalar(select(ModelConfig).where(ModelConfig.org_id == ctx.org_id,
         ModelConfig.id == model_id).with_for_update(read=True))
     if not item:
@@ -179,7 +183,10 @@ def message_dict(item, attachments, db=None, ctx=None):
     content = item.content
     if db is not None and ctx is not None:
         from app.services.knowledge_access import dependencies_allowed, message_dependencies
-        if not ask_files.allowed(db, ctx.org_id, ctx.member.id, (item.run_details or {}).get('_ask_files'), ctx.permissions):
+        from app.services.integration_access import message_allowed
+        if details.get('integration') and not message_allowed(db, ctx, item):
+            content, attachments, details = '外部来源授权已失效，此回答暂不可用。', [], {'file_unavailable': True}
+        elif not ask_files.allowed(db, ctx.org_id, ctx.member.id, (item.run_details or {}).get('_ask_files'), ctx.permissions):
             content, attachments, details = '附件已删除、版本改变或读取权限已撤回，此回答暂不可用。', [], {'file_unavailable': True}
         elif not dependencies_allowed(db, message_dependencies(db, item)):
             content, attachments, details = '资料来源权限或版本已失效，此内容暂不可用。', [], {'knowledge_unavailable': True,
@@ -212,6 +219,10 @@ def composer_options(db: DB, ctx: CTX):
         ModelConfig.model_type == "chat", ModelConfig.is_enabled.is_(True)).order_by(
             ModelConfig.is_default.desc(), ModelConfig.created_at, ModelConfig.id))
     settings = get_settings()
+    if settings.sandbox_code_desktop_model:
+        from app.modules.agents.code_tasks import desktop_admin
+        if 'execution:sandbox_code' not in ctx.permissions or not desktop_admin(db, ctx.org_id, ctx.member.id):
+            rows = [m for m in rows if str(m.id) != settings.sandbox_code_desktop_model]
     academic_handoff = settings.knowledge_academic_handoff_enabled and bool(db.scalar(select(Agent.id).where(
         Agent.org_id == ctx.org_id, Agent.key.in_(ACADEMIC_AGENT_KEYS), Agent.is_enabled,
         Agent.deleted_at.is_(None)).limit(1)))

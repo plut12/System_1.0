@@ -1,0 +1,65 @@
+{
+  "name": "research-fund-application",
+  "version": "1.0.0",
+  "description": "Match provincial, joint and institutional research funding materials to the applicable call and template.",
+  "author": {
+    "name": "Haigong Workspace",
+    "email": "experts@haigong.invalid"
+  },
+  "expertType": "agent",
+  "agents": [
+    "./agents/research-fund-application.md"
+  ],
+  "agentName": "research-fund-application",
+  "skills": [
+    "./skills/fund-call-alignment",
+    "./skills/fund-template-mapping"
+  ],
+  "displayName": {
+    "zh": "科研基金专项申报专家",
+    "en": "Research Funding Application Specialist"
+  },
+  "profession": {
+    "zh": "科研基金专项申报专家",
+    "en": "Research Funding Application Specialist"
+  },
+  "displayDescription": {
+    "zh": "按主管机构、项目子类和批次核对地方及校内科研基金，制作表单与附件映射，追踪受理和依托单位审查时间。",
+    "en": "Match provincial, joint and institutional research funding materials to the applicable call and template."
+  },
+  "categoryId": "15-Education",
+  "defaultInitPrompt": {
+    "zh": "请按发布机构和批次区分两个项目，列出适用指南、资格、模板与内外截止。",
+    "en": "Identify the applicable calls, eligibility, templates and deadlines for these two programs."
+  },
+  "plugin": "research-fund-application",
+  "tags": [
+    {
+      "zh": "地方科研基金",
+      "en": "Regional research funds"
+    },
+    {
+      "zh": "依托单位审核",
+      "en": "Institutional review"
+    },
+    {
+      "zh": "批次与模板",
+      "en": "Call and form mapping"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请按发布机构和批次区分两个项目，列出适用指南、资格、模板与内外截止。",
+      "en": "Identify the applicable calls, eligibility, templates and deadlines for these two programs."
+    },
+    {
+      "zh": "我想换一个类别申报。请保留已核研究事实，重新对照申请表、证明和单位内审安排。",
+      "en": "Reuse confirmed research facts and recheck administrative requirements for the new call."
+    },
+    {
+      "zh": "现在改用另一批次的基金模板，请核对原稿里哪些已核事实可以保留，哪些字段要按新指南重填。",
+      "en": "Map verified facts to the new call and list the fields that need to be checked again."
+    }
+  ],
+  "avatar": "avatars/research-fund-application.png"
+}

@@ -19,6 +19,10 @@ class SourceChanged(ValueError):
     pass
 
 
+class DeliveryUncertain(ValueError):
+    """Installation may have succeeded but there is no committed device receipt."""
+
+
 def _regular(info):
     return stat.S_ISREG(info.st_mode) and not _redirected(info) and info.st_nlink == 1
 
@@ -273,13 +277,60 @@ def _relative_sibling(relative, path):
     return '/'.join([*segments[:-1], path.name])
 
 
-def write_delivery(root, identity, job, data):
+def _create_delivery(path, job, data, before_install):
+    """Exclusively install a new file. Never inspect or adopt the bytes of another file."""
+    job_id = str(UUID(str(job['id'])))
+    fd, filename = tempfile.mkstemp(prefix='.haigong-', suffix='.part', dir=path.parent)
+    staging = Path(filename)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for number in range(1000):
+            candidate = _conflict_target(path, job_id, number) if number else path
+            if os.path.lexists(candidate):
+                continue
+            relative = _relative_sibling(job['relative_path'], candidate)
+            before_install(relative)
+            try:
+                if os.name == 'nt':
+                    move = ctypes.WinDLL('kernel32', use_last_error=True).MoveFileExW
+                    move.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+                    # MOVEFILE_WRITE_THROUGH without MOVEFILE_REPLACE_EXISTING.
+                    if not move(str(staging), str(candidate), 8):
+                        raise ctypes.WinError(ctypes.get_last_error())
+                else:
+                    os.link(staging, candidate)
+            except OSError as exc:
+                if isinstance(exc, FileExistsError) or (os.name == 'nt' and exc.winerror == 5 and os.path.lexists(candidate)):
+                    continue
+                raise
+            if os.name != 'nt':
+                staging.unlink()
+                directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            return ('conflict' if number else 'synced'), relative
+        raise OSError('可用的独立交付文件名已用尽')
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def write_delivery(root, identity, job, data, *, before_install=None):
     job_id = str(UUID(str(job['id'])))
     digest = hashlib.sha256(data).hexdigest()
     if len(data) != job['size_bytes'] or digest != job['sha256']:
         raise SourceChanged('服务端交付文件与预期版本不一致')
     base = job.get('base_sha256')
+    mode = job.get('delivery_mode', 'standard')
+    if mode not in {'standard', 'create_only'} or mode == 'create_only' and (base is not None or before_install is None):
+        raise UnsafePath('交付策略或写入基线无效')
     with protected_parent(root, identity, job['relative_path'], create=True) as path:
+        if mode == 'create_only':
+            return _create_delivery(path, job, data, before_install)
         backup = path.with_name('.haigong-' + job_id + '.previous')
         current = _existing_digest(path)
         # After an interruption, only discard the replaced version when it

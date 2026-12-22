@@ -5,12 +5,37 @@
 import json
 from typing import Annotated, Literal
 from uuid import UUID
-from pydantic import Field, JsonValue, create_model, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, create_model, model_validator
 from app.modules.base import ExtensionInput
 from app.modules.skills.contracts_runtime import SkillRuntime
 from app.modules.skills.discovery import DiscoveryConfig
+from app.modules.workbuddy.packages import MAX_TEXT_BYTES
 
 Label = Annotated[str, Field(min_length=1, max_length=120)]
+
+
+def _check_size(value):
+    # 智能体正文沿用归档的 UTF-8 字节上限，元数据和独立 Skill 保留原有约束。
+    excluded = {'instructions'} if 'executor_key' in type(value).model_fields else set()
+    if '\\u0000' in value.model_dump_json() or len(value.model_dump_json(exclude=excluded)) > 100000:
+        raise ValueError('定义文本包含非法字符或过长')
+
+
+def _agent_instructions(value: str) -> str:
+    if len(value.encode()) > MAX_TEXT_BYTES:
+        raise ValueError('指令超过 256 KiB')
+    return value
+
+
+class SkillReleasePreview(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    expected_version: int = Field(ge=1)
+
+
+class SkillReleasePublish(SkillReleasePreview):
+    expected_active_release_id: UUID | None
+    expected_digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+    client_request_id: UUID
 
 
 class DefinitionIn(ExtensionInput):
@@ -25,18 +50,17 @@ class DefinitionIn(ExtensionInput):
     @model_validator(mode='after')
     def bounded(self):
         json.dumps(self.model_dump(mode='json'), allow_nan=False)
-        value = self.model_dump_json()
-        if '\\u0000' in value or len(value) > 100000:
-            raise ValueError('定义文本包含非法字符或过长')
+        _check_size(self)
         return self
 
 
 class AgentIn(DefinitionIn):
+    instructions: Annotated[str, Field(max_length=MAX_TEXT_BYTES), AfterValidator(_agent_instructions)] = ''
     executor_key: Literal['manuscript', 'academic_proposal', 'academic_review', 'academic_paper', 'academic_grant', 'academic_revision', 'workbuddy'] = 'manuscript'
     executor_version: Literal[1] = 1
     subtitle: str = Field(default='', max_length=200)
     category: str = Field(default='内容创作', min_length=1, max_length=64)
-    icon: Literal['file-pen'] = 'file-pen'
+    icon: Literal['file-pen', 'bot', 'book', 'flask', 'chart', 'lightbulb', 'users'] = 'file-pen'
     tags: list[Label] = Field(default_factory=list, max_length=12)
     abilities: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(default_factory=list, max_length=12)
     examples: list[Annotated[str, Field(min_length=1, max_length=2000)]] = Field(default_factory=list, max_length=12)
@@ -63,8 +87,7 @@ class RevisionPatch(ExtensionInput):
         json.dumps(self.model_dump(mode='json', exclude_unset=True), allow_nan=False)
         if not self.model_fields_set - {'expected_version'}:
             raise ValueError('请至少修改一个字段')
-        if '\\u0000' in self.model_dump_json() or len(self.model_dump_json()) > 100000:
-            raise ValueError('定义文本包含非法字符或过长')
+        _check_size(self)
         return self
 
 

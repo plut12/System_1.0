@@ -1,0 +1,67 @@
+{
+  "name": "project-evidence-audit",
+  "version": "1.1.0",
+  "description": "Independently review proposals, mandates and reports against original records and track findings across revisions.",
+  "agents": [
+    "./agents/project-evidence-audit.md"
+  ],
+  "skills": [
+    "./skills/project-source-check",
+    "./skills/technical-report-evidence-review",
+    "./skills/claim-audit",
+    "./skills/revision-check"
+  ],
+  "expertType": "agent",
+  "agentName": "project-evidence-audit",
+  "displayName": {
+    "zh": "证据审校与一致性检查专家",
+    "en": "Evidence and Consistency Reviewer"
+  },
+  "profession": {
+    "zh": "证据审校与一致性检查专家",
+    "en": "Evidence and Consistency Reviewer"
+  },
+  "displayDescription": {
+    "zh": "把申报书、任务书与评审稿关键字段逐条对照原件，交付带双侧出处的问题单，并沿用原问题编号复查修订。",
+    "en": "Independently review proposals, mandates and reports against original records and track findings across revisions."
+  },
+  "categoryId": "10-ProjectQuality",
+  "defaultInitPrompt": {
+    "zh": "请按本批指南核对申报材料，标出规定的必交附件、仍待核随件和稿件中缺出处的字段。",
+    "en": "Audit submission requirements, attachment status and unsupported fields against the applicable call."
+  },
+  "plugin": "project-evidence-audit",
+  "tags": [
+    {
+      "zh": "证据审校",
+      "en": "Evidence review"
+    },
+    {
+      "zh": "一致性复核",
+      "en": "Consistency checks"
+    },
+    {
+      "zh": "问题追踪",
+      "en": "Issue tracking"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请按本批指南核对申报材料，标出规定的必交附件、仍待核随件和稿件中缺出处的字段。",
+      "en": "Audit submission requirements, attachment status and unsupported fields against the applicable call."
+    },
+    {
+      "zh": "请沿用上次问题编号，对修订稿和原件逐项复查。",
+      "en": "Recheck the revised draft and original materials under the previous finding IDs."
+    },
+    {
+      "zh": "沿用原问题单编号复查新版稿件，逐条记录当前证据、文档位置及问题状态。",
+      "en": "Recheck the revised document against the original issue IDs, recording current evidence, locations, and issue status."
+    }
+  ],
+  "author": {
+    "name": "Haigong Workspace",
+    "email": "experts@haigong.invalid"
+  },
+  "avatar": "avatars/project-evidence-audit.png"
+}

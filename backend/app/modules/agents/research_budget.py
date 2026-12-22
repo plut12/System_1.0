@@ -30,6 +30,8 @@ def query_key(arguments):
     if arguments.get('source', 'arxiv') != 'arxiv':
         query = ' '.join(unicodedata.normalize('NFKC', query).casefold().split())
     value = [arguments.get('source', 'arxiv'), query, arguments.get('limit', 5)]
+    if arguments.get('_date_window'):
+        value.append(arguments['_date_window'])
     return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -113,7 +115,8 @@ def rebuild(state, actions):
 # 检查已批准的运行是否结束检索但仍缺待交付内容，决定下一步是否必须转入写作。
 def materialization_required(state):
     approved = bool(state.get('approved_version')) and state.get('approved_version') == state.get('plan_version')
-    return enabled(state) and approved and bool(progress(state).get('closed')) and not state.get('artifacts')
+    return (enabled(state) and approved and bool(progress(state).get('closed'))
+            and not state.get('artifacts') and not state.get('_lark_delivery'))
 
 
 # 结合预算是否启用、检索是否关闭与交付状态，判断当前可执行的工具类型。

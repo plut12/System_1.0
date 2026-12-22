@@ -82,9 +82,7 @@ onMounted(/** 组件挂载后初始化导航和账号布局数据，异步失败
       <nav class="primary-nav" aria-label="主要导航">
         <RouterLink v-for="nav in primary" :key="nav.path" :to="nav.path" class="nav-item" :class="{ active: route.path === nav.path }"><component :is="nav.icon" :size="18" /><span>{{ nav.title }}</span><span v-if="nav.soon" class="soon-dot" /></RouterLink>
       </nav>
-      <div v-if="auth.can('chat:use')" class="history-section">
-        <ConversationHistory />
-      </div>
+      <ConversationHistory v-if="auth.can('chat:use')" class="history-section" />
       <div class="sidebar-bottom">
         <AccountMenu @permissions="openSettings('permissions')" @management="openManagement" @memory-manage="mobileOpen = false; router.push('/memory')" @model-config="openSettings('model')" @change-password="openSettings('password')" @logout="logout" />
       </div>
@@ -113,6 +111,17 @@ onMounted(/** 组件挂载后初始化导航和账号布局数据，异步失败
   </div>
 </template>
 <style>
+.mobile-navigation { height: 100%; }
+.mobile-navigation > .n-button { flex-shrink: 0; }
+/* 高度不足时让侧栏整体滚动，给历史记录保留可操作的空间。 */
+@media (max-height: 600px) {
+  .desktop-sidebar { overflow-y: auto; }
+  .desktop-sidebar .conversation-history { flex: 1 0 auto; }
+  .mobile-navigation { height: auto; }
+  .conversation-history .history-toolbar { position: sticky; top: 0; z-index: 2; background: var(--history-heading-background); }
+  .conversation-history .history-list { overflow: visible; }
+  .conversation-history .history-list .history-section-heading { position: static; }
+}
 .history-activity-count{color:var(--accent);font-size:10px;letter-spacing:0;font-variant-numeric:tabular-nums}
 .activity-navigation-trigger{position:relative}.activity-navigation-dot{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:#16845d;box-shadow:0 0 0 2px var(--surface)}.activity-navigation-dot.running{background:var(--accent)}.activity-navigation-dot.failed{background:#c03e43}.activity-navigation-dot.waiting{background:#996313}.activity-navigation-dot.cancelled{background:var(--text-muted)}
 </style>

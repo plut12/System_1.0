@@ -1,0 +1,64 @@
+{
+  "name": "project-topic",
+  "version": "1.1.0",
+  "description": "Screen research topics against funding calls, confirm evidence gaps and prepare research question cards.",
+  "agents": [
+    "./agents/project-topic.md"
+  ],
+  "skills": [
+    "./skills/topic-feasibility"
+  ],
+  "expertType": "agent",
+  "agentName": "project-topic",
+  "displayName": {
+    "zh": "科研选题与需求分析专家",
+    "en": "Research Topic and Eligibility Advisor"
+  },
+  "profession": {
+    "zh": "科研选题与需求分析专家",
+    "en": "Research Topic and Eligibility Advisor"
+  },
+  "displayDescription": {
+    "zh": "逐条核对当批指南、申报条件和审查时限，比较候选方向与可用资源，交付适配表和可验证的研究问题卡。",
+    "en": "Screen research topics against funding calls, confirm evidence gaps and prepare research question cards."
+  },
+  "categoryId": "15-Education",
+  "defaultInitPrompt": {
+    "zh": "请核对这份指南与团队条件，列出硬性要求、需要依托单位确认的事项和内外两个截止时间。",
+    "en": "Check this call against the team profile and list eligibility questions and submission deadlines."
+  },
+  "plugin": "project-topic",
+  "tags": [
+    {
+      "zh": "选题论证",
+      "en": "Topic assessment"
+    },
+    {
+      "zh": "指南匹配",
+      "en": "Call alignment"
+    },
+    {
+      "zh": "研究问题",
+      "en": "Research questions"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请核对这份指南与团队条件，列出硬性要求、需要依托单位确认的事项和内外两个截止时间。",
+      "en": "Check this call against the team profile and list eligibility questions and submission deadlines."
+    },
+    {
+      "zh": "请比较两个候选方向的数据、方法和周期，分别给一个可验证问题。",
+      "en": "Compare data, methods and time for these candidates and formulate one testable question for each."
+    },
+    {
+      "zh": "把这个方向整理成研究问题卡，列出对照条件、判断指标和需要补充的证据。",
+      "en": "Turn this direction into a research question card with comparison conditions, indicators, and evidence gaps."
+    }
+  ],
+  "author": {
+    "name": "Haigong Workspace",
+    "email": "experts@haigong.invalid"
+  },
+  "avatar": "avatars/project-topic.png"
+}

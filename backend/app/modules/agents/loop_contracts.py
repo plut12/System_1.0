@@ -34,7 +34,45 @@ class Strict(BaseModel):
         return self
 
 
+class CodeCheck(Strict):
+    """Optional user-specified structural requirements. Counts exclude the header."""
+    name: str = Field(min_length=1, max_length=69)
+    rows: int | None = Field(default=None, ge=0, le=499999, strict=True)
+    columns: int | None = Field(default=None, ge=1, le=2048, strict=True)
+
+    @model_validator(mode='after')
+    def validate_file(self):
+        from app.sandbox.code_contract import OUTPUT_SLOT
+        if not OUTPUT_SLOT.fullmatch(self.name):
+            raise ValueError('invalid output name')
+        if (self.rows is not None or self.columns is not None) and not self.name.endswith(('.csv','.xlsx')):
+            raise ValueError('only tabular files support row or column counts')
+        return self
+
+
+class ConnectorSelection(Strict):
+    service: Literal['github']
+    binding_id: UUID
+    resource_ids: list[str] = Field(min_length=1, max_length=1)
+    actions: list[Literal['list_open_prs', 'get_pr_summary']] = Field(min_length=1, max_length=2)
+
+    @model_validator(mode='after')
+    def selected_scope(self):
+        from app.integrations.github import REPO_ID
+
+        if not REPO_ID.fullmatch(self.resource_ids[0]):
+            raise ValueError('请选择一个有效仓库')
+        if len(set(self.actions)) != len(self.actions) or 'list_open_prs' not in self.actions:
+            raise ValueError('必须选择 PR 列表且不能重复授权')
+        self.actions.sort()
+        return self
+
+
 class TaskCreate(Strict):
+    integration_source_id: UUID | None = None
+    connector_selections: list[ConnectorSelection] = Field(default_factory=list, max_length=1)
+    code_mode: Literal['off', 'propose', 'requested'] = 'off'
+    code_checks: list[CodeCheck] = Field(default_factory=list, max_length=10)
     selection: TurnSelection | None = None
     skill_arguments: dict[str, JsonValue] = Field(default_factory=dict, max_length=16)
     expected_expert_release_id: UUID | None = None
@@ -44,6 +82,18 @@ class TaskCreate(Strict):
     client_request_id: UUID
     content: str = Field(min_length=1, max_length=20000)
     attachment_ids: list[UUID] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode='after')
+    def code_contract(self):
+        if self.connector_selections and (
+            self.integration_source_id or self.attachment_ids or self.code_mode != 'off'
+            or self.skill_arguments or self.expected_skill_release_id or self.selection and self.selection.kind != 'expert'
+        ):
+            raise ValueError('仓库只读查询不能与外部材料、附件、编程或技能同时提交')
+        if self.code_checks and (self.code_mode == 'off' or
+                len({item.name.lower() for item in self.code_checks}) != len(self.code_checks)):
+            raise ValueError('expected distinct outputs for a code task')
+        return self
 
     # 拒绝重复附件标识，确保一次任务中的同一原件只绑定一次。
     @field_validator('attachment_ids')
@@ -64,7 +114,8 @@ class TaskCreate(Strict):
 
 class TaskResponse(Strict):
     revision: int = Field(ge=0)
-    decision: Literal['answer', 'approve', 'revise', 'allow_once', 'allow_run', 'deny']
+    decision: Literal['answer', 'approve', 'revise', 'allow_once', 'allow_run', 'allow_code_task', 'allow_code_step', 'deny']
+    confirmation_digest: str | None = Field(None, pattern=r'^[0-9a-f]{64}$')
     text: str = Field(default='', max_length=12000)
     answers: dict[str, str | list[str]] = Field(default_factory=dict)
 

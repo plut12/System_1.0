@@ -29,6 +29,7 @@ class ConnectorBinding(Identity, Base):
     device_id: Mapped[UUID | None] = mapped_column()
     root_id: Mapped[UUID | None] = mapped_column()
     device_name: Mapped[str | None] = mapped_column(Text)
+    create_only: Mapped[bool] = mapped_column(Boolean, server_default='false')
     root_name: Mapped[str | None] = mapped_column(Text)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -62,6 +63,8 @@ class ConnectorJob(Identity, Base):
         UniqueConstraint('binding_id', 'operation_key'),
         CheckConstraint("kind in ('read','write')"),
         CheckConstraint("status in ('pending','synced','conflict','failed','cancelled')"),
+        CheckConstraint("delivery_mode = 'standard' OR (delivery_mode = 'create_only' AND kind = 'write' AND base_sha256 IS NULL)",
+                        name='ck_connector_delivery_mode'),
         Index('ix_connector_jobs_queue', 'binding_id', 'status', 'created_at', 'id'),
         Index('ix_connector_object_cleanup', 'updated_at', 'id',
               postgresql_where=text("kind='read' AND file_id IS NULL")))
@@ -74,6 +77,7 @@ class ConnectorJob(Identity, Base):
     file_id: Mapped[UUID | None] = mapped_column()
     operation_key: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(Text)
+    delivery_mode: Mapped[str] = mapped_column(Text, server_default='standard')
     status: Mapped[str] = mapped_column(Text, server_default='pending')
     relative_path: Mapped[str] = mapped_column(Text)
     actual_path: Mapped[str | None] = mapped_column(Text)

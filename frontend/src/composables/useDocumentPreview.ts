@@ -37,11 +37,12 @@ export function useDocumentPreview(conversationId: Ref<string>, messages: Ref<Ch
   /** 只收集真实文件元数据，正文、标题和文件名链接都不能替代附件。 */
   function messageDocuments(message: ChatMessage): PreviewDocument[] {
     const run = message.run?.task_run_id ? runs.value[message.run.task_run_id] : undefined
-    const files = [...new Map([...(run?.state.artifacts || []), ...(message.attachments || [])]
+    const candidates = run?.code ? run.state.artifacts : [...(run?.state.artifacts || []), ...(message.attachments || [])]
+    const files = [...new Map(candidates
       .filter(isMarkdownFile).map(/* 以文件标识合并候选产物。 */ file => [file.id, file])).values()]
     // 按运行状态与产物位置生成可预览文稿的标题和标签。
     return files.map((file, index) => ({ key: file.id, title: file.name, file,
-      label: run ? run.status === 'completed' && index === files.length - 1 ? '最终报告' : '报告版本' : '文档附件' }))
+      label: run?.code ? '正式交付' : run ? run.status === 'completed' && index === files.length - 1 ? '最终报告' : '报告版本' : '文档附件' }))
   }
 
   /** 产物池只包含助手交付的实际文件；普通回答及用户上传资料均不进入其中。 */
@@ -86,6 +87,11 @@ export function useDocumentPreview(conversationId: Ref<string>, messages: Ref<Ch
   /** 接收真实任务状态，终态后才把最后一个 Markdown 作为最终报告。 */
   function acceptRun(run: TaskRun) {
     if (run.conversation_id !== conversationId.value) return
+    if (run.code) {
+      const artifacts = run.status === 'completed' && !run.code.unknown ?
+        run.state.artifacts.filter(file => run.state.final_file_ids?.includes(file.id)) : []
+      run = { ...run, state: { ...run.state, artifacts } }
+    }
     runs.value = { ...runs.value, [run.id]: run }; syncCompleted()
   }
 
@@ -97,7 +103,7 @@ export function useDocumentPreview(conversationId: Ref<string>, messages: Ref<Ch
     const files = run?.state.artifacts.filter(isMarkdownFile) || [file]
     // 为该批产物生成可打开的预览条目。
     const items = files.map((value, index) => ({ key: value.id, title: value.name, file: value,
-      label: run ? run.status === 'completed' && index === files.length - 1 ? '最终报告' : '报告版本' : '文档附件' }))
+      label: run?.code ? '正式交付' : run ? run.status === 'completed' && index === files.length - 1 ? '最终报告' : '报告版本' : '文档附件' }))
     if (!run) manual.value = { ...manual.value, [file.id]: items[0]! }
     show(items, file.id)
   }

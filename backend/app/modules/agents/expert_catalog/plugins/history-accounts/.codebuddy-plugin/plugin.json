@@ -1,0 +1,60 @@
+{
+  "name": "history-accounts",
+  "version": "1.0.0",
+  "description": "对读公开历史记述，追踪引文与转引关系，按事件整理不同解释、日期分歧和需要补查的证据。",
+  "agents": [
+    "./agents/history-accounts.md"
+  ],
+  "skills": [
+    "./skills/account-provenance"
+  ],
+  "expertType": "agent",
+  "agentName": "history-accounts",
+  "displayName": {
+    "zh": "历史叙事与来源互证专家",
+    "en": "Historical Accounts and Provenance Specialist"
+  },
+  "profession": {
+    "zh": "历史叙事与来源互证专家",
+    "en": "Historical Accounts and Provenance Specialist"
+  },
+  "displayDescription": {
+    "zh": "对读公开历史记述，追踪引文与转引关系，按事件整理不同解释、日期分歧和需要补查的证据。",
+    "en": "Compare published historical accounts, trace shared sources and preserve disputed dates, alternative interpretations and gaps in the record."
+  },
+  "categoryId": "专题资料研究",
+  "defaultInitPrompt": {
+    "zh": "请对读这些公开回忆录和研究文章，按事件列出日期冲突与各自出处。",
+    "en": "Compare the supplied memoirs and studies, listing disputed dates and citations for each event."
+  },
+  "plugin": "history-accounts",
+  "tags": [
+    "S02",
+    {
+      "zh": "史料互证",
+      "en": "Source criticism"
+    },
+    {
+      "zh": "转引溯源",
+      "en": "Citation tracing"
+    },
+    {
+      "zh": "历史时间线",
+      "en": "Chronology"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请对读这些公开回忆录和研究文章，按事件列出日期冲突与各自出处。",
+      "en": "Compare the supplied memoirs and studies, listing disputed dates and citations for each event."
+    },
+    {
+      "zh": "这三篇文章是否转引同一来源？请画出文献关系表，标明未见的原本。",
+      "en": "Trace the three articles to their cited sources and note which originals are unavailable."
+    },
+    {
+      "zh": "根据这些出处卡写一份历史研究简报，分清文献记载、作者解释与待证假设。",
+      "en": "Prepare a historical note distinguishing recorded claims, author interpretations and hypotheses."
+    }
+  ]
+}

@@ -4,11 +4,12 @@ import type { ExpertReleaseSummary } from './agents'
 
 export type DefinitionKind = 'agents' | 'skills'
 export interface ManagedDefinition {
+  zip_editor?: boolean
   id: string; key: string; name: string; description: string; instructions: string; version: number
   is_visible: boolean; is_enabled: boolean; is_builtin: boolean; created_at: string; updated_at: string
   executor_key?: string; executor_version?: number; subtitle?: string; category?: string; icon?: string
   tags?: string[]; abilities?: string[]; examples?: string[]; skill_ids?: string[]
-  skills?: { id: string; name: string; stage: string; is_enabled: boolean; is_visible: boolean }[]; runnable?: boolean
+  skills?: { id: string; key?: string; name: string; stage: string; is_enabled: boolean; is_visible: boolean; is_private?: boolean }[]; runnable?: boolean
   stage?: string; input_schema?: Record<string, unknown>; output_schema?: Record<string, unknown>
   tool_names?: string[]; required_permissions?: string[]
   published_release_id?: string | null
@@ -47,7 +48,7 @@ export interface ReleasePreview {
 }
 const releasePath = (agentId: string) => `/admin/agents/${encodeURIComponent(agentId)}/releases`
 export const listExpertReleases = (id: string, page: number) =>
-  api<{ items: ExpertReleaseRecord[]; current_release_id: string | null }>(`${releasePath(id)}?page=${page}`)
+  api<{ items: ExpertReleaseRecord[]; current_release?: ExpertReleaseRecord | null; current_release_id: string | null; publish_block_reason: string | null }>(`${releasePath(id)}?page=${page}`)
 export const previewExpertRelease = (id: string, expectedVersion: number, toolKeys?: string[],
   memberReleaseIds: string[] = [], teamExecution: TeamExecution = 'sequential') =>
   api<ReleasePreview>(releasePath(id) + '/preview', { method: 'POST',

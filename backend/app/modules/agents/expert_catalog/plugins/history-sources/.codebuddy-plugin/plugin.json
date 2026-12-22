@@ -1,0 +1,60 @@
+{
+  "name": "history-sources",
+  "version": "1.0.1",
+  "description": "整理公开史料的书目和称谓，分开记录事件、成书和再版年代。不同版本逐条保留异文及页段位置。",
+  "agents": [
+    "./agents/history-sources.md"
+  ],
+  "skills": [
+    "./skills/source-cards"
+  ],
+  "expertType": "agent",
+  "agentName": "history-sources",
+  "displayName": {
+    "zh": "历史史料与称谓整理专家",
+    "en": "Historical Sources and Names Specialist"
+  },
+  "profession": {
+    "zh": "历史史料与称谓整理专家",
+    "en": "Historical Sources and Names Specialist"
+  },
+  "displayDescription": {
+    "zh": "整理公开史料的书目和称谓，分开记录事件、成书和再版年代。不同版本逐条保留异文及页段位置。",
+    "en": "Index names and passages from supplied historical sources. Distinguish event dates, composition dates and reprints, preserving edition-specific citations."
+  },
+  "categoryId": "专题资料研究",
+  "defaultInitPrompt": {
+    "zh": "请把我提供的两版地方志整理为出处卡，保留同一书院的不同称谓和原页。",
+    "en": "Create source cards from two local gazetteers, preserving each name of the academy and its page."
+  },
+  "plugin": "history-sources",
+  "tags": [
+    "S01",
+    {
+      "zh": "史料目录",
+      "en": "Source catalog"
+    },
+    {
+      "zh": "称谓对照",
+      "en": "Historical names"
+    },
+    {
+      "zh": "书目核对",
+      "en": "Bibliography"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请把我提供的两版地方志整理为出处卡，保留同一书院的不同称谓和原页。",
+      "en": "Create source cards from two local gazetteers, preserving each name of the academy and its page."
+    },
+    {
+      "zh": "按记载的事件年代排列表格，另列成书和再版时间。",
+      "en": "Order these accounts by event date and list when each text was compiled and reprinted."
+    },
+    {
+      "zh": "从这些公开节选中找出可能同名异指的条目，列出需要再核的依据。",
+      "en": "Flag names that may refer to different entities in these excerpts and identify the evidence needed."
+    }
+  ]
+}

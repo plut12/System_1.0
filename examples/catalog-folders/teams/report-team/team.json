@@ -1,0 +1,6 @@
+{
+  "name": "科研报告专家团",
+  "description": "并行起草报告并独立复核证据。",
+  "members": ["report-writer", "report-reviewer"],
+  "execution": "parallel"
+}

@@ -29,6 +29,9 @@ export const recommendedSkills = () => api<{ items: MarketSkill[] }>(`${prefix}/
 export const hubCategories = () => api<{ items: { key: string; name: string }[] }>(`${prefix}/skillhub/categories`)
 export const hubSkills = (q: string, category: string, sort: string, page: number, signal: AbortSignal) =>
   api<{ items: HubSkill[]; total: number }>(`${prefix}/skillhub?${new URLSearchParams({ q, category, sort, page: String(page) })}`, { signal })
+export const hubTopicSkills = (block: string, q: string, sort: string, page: number, signal: AbortSignal) =>
+  api<{ items: HubSkill[]; total: number; unavailable?: string[] }>(`/catalog-layouts/skills/hub/${encodeURIComponent(block)}?${
+    new URLSearchParams({ q, sort, page: String(page), limit: '24' })}`, { signal })
 export const hubDetail = (slug: string, signal: AbortSignal) => api<HubSkill>(hubPath(slug), { signal })
 export const previewHubSkill = (slug: string, version: string, signal: AbortSignal) =>
   api<HubPreview>(`${hubPath(slug)}/preview`, { method: 'POST', body: JSON.stringify({ version }), signal })

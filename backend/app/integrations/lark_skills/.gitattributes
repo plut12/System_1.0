@@ -1,0 +1,4 @@
+*.md -text
+manifest.json -text
+LICENSE -text
+assets.zip binary

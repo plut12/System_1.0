@@ -1,0 +1,14 @@
+**
+!backend/app/__init__.py
+!backend/app/sandbox/contract.py
+!backend/app/sandbox/csv_program.py
+!backend/app/sandbox/container_io.py
+!backend/app/sandbox/runner.py
+!backend/app/sandbox/credentials.py
+!backend/app/sandbox/code_contract.py
+!backend/app/sandbox/code_files.py
+!backend/app/sandbox/code_io.py
+!backend/app/sandbox/code_isolation.py
+!backend/app/sandbox/code_runner.py
+!deploy/sandbox/runner/requirements.lock
+!deploy/sandbox/code_runner/node_status.py

@@ -1,0 +1,10 @@
+{
+  "name": "report-writer",
+  "version": "1.0.0",
+  "description": "从已有材料整理研究进展与结论。",
+  "expertType": "agent",
+  "agentName": "report-writer",
+  "displayName": { "zh": "报告起草专家", "en": "Report Writer" },
+  "agents": ["./agents/report-writer.md"],
+  "skills": ["./skills/report-drafting"]
+}

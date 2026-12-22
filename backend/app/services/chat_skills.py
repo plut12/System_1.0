@@ -59,6 +59,8 @@ def summary(row, release=None):
             'id', 'key', 'name', 'description', 'version', 'stage', 'package_id', 'source_name', 'source',
             'chat_available', 'chat_unavailable_reason', 'source_version')}
         data.update(active_release=reference(release), release_id=str(release.id), release_no=release.release_no)
+        if release.snapshot.get('has_icon') and release.package_id:
+            data['has_icon'] = True
     else:
         data = metadata(row)
         if row.uses_releases:

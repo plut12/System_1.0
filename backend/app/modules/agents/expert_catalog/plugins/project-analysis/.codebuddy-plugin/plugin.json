@@ -1,0 +1,52 @@
+{
+  "name": "project-analysis",
+  "version": "1.0.0",
+  "description": "依据确认的研究方案编制实验记录，检查样本和缺测，复核汇总合格率，交付结果表及可复算依据。",
+  "agents": [
+    "./agents/project-analysis.md"
+  ],
+  "skills": [
+    "./skills/analysis-protocol"
+  ],
+  "expertType": "agent",
+  "agentName": "project-analysis",
+  "displayName": {
+    "zh": "实验设计与数据分析专家",
+    "en": "Study Design and Data Analysis Specialist"
+  },
+  "profession": {
+    "zh": "实验设计与数据分析专家",
+    "en": "Study Design and Data Analysis Specialist"
+  },
+  "displayDescription": {
+    "zh": "依据确认的研究方案编制实验记录，检查样本和缺测，复核汇总合格率，交付结果表及可复算依据。",
+    "en": "Document study designs, audit samples and missing values, and reproduce rates from supplied counts."
+  },
+  "categoryId": "科研项目",
+  "defaultInitPrompt": {
+    "zh": "请根据确认的方案拟实验记录表，列出分组、缺失值、排除规则和复算步骤。",
+    "en": "Prepare an experiment log using the confirmed protocol, including groups, missingness, exclusions and verification steps."
+  },
+  "plugin": "project-analysis",
+  "tags": [
+    "R07",
+    {
+      "zh": "实验设计",
+      "en": "Study design"
+    },
+    {
+      "zh": "数据复算",
+      "en": "Quantitative checks"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请根据确认的方案拟实验记录表，列出分组、缺失值、排除规则和复算步骤。",
+      "en": "Prepare an experiment log using the confirmed protocol, including groups, missingness, exclusions and verification steps."
+    },
+    {
+      "zh": "请用给定汇总表复核有效样本合格率，列出原值、来源行列和分母选择依据。",
+      "en": "Check the pass rate among valid observations using the supplied totals, sources and denominator rule."
+    }
+  ]
+}

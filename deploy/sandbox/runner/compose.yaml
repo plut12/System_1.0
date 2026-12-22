@@ -1,0 +1,125 @@
+name: haigong-sandbox-runner
+
+services:
+  runner:
+    image: "${RUNNER_SERVICE_IMAGE:?Set the locally loaded Runner image ID or repository digest}"
+    pull_policy: never
+    platform: linux/amd64
+    user: "65532:65532"
+    group_add:
+      - "${RUNNER_SOCKET_GID:?Set the numeric group ID of the host Docker socket}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 90s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1.0
+    mem_limit: 1g
+    memswap_limit: 1g
+    pids_limit: 256
+    ulimits:
+      core: 0
+      nofile: {soft: 2048, hard: 2048}
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+    environment:
+      ENVIRONMENT: production
+      SANDBOX_PRODUCTION: "true"
+      SANDBOX_BIND_HOST: "0.0.0.0"
+      SANDBOX_BIND_PORT: "18185"
+      SANDBOX_RUNNER_STATE: /var/lib/haigong-sandbox
+      SANDBOX_RUNNER_IMAGE: "${SANDBOX_RUNNER_IMAGE:?Set the approved CSV image ID from this Docker Engine}"
+      SANDBOX_RUNNER_TOKEN_FILE: /run/haigong/runner.token
+      SANDBOX_TLS_CA: /run/haigong/client-ca.pem
+      SANDBOX_TLS_CERT: /run/haigong/server.pem
+      SANDBOX_TLS_KEY: /run/haigong/server.key
+      DOCKER_HOST: unix:///var/run/docker.sock
+      RUNNER_HEALTH_SERVER_NAME: "${RUNNER_HEALTH_SERVER_NAME:?Set a DNS name or IP SAN on the server certificate}"
+    networks: [runner_net]
+    ports:
+      - target: 18185
+        published: "18185"
+        host_ip: "${RUNNER_BIND_IP:?Set the private host address reachable from the business node}"
+        protocol: tcp
+    volumes:
+      # The Docker API grants host control. Only this trusted controller receives the socket.
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/haigong-sandbox
+        target: /var/lib/haigong-sandbox
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/haigong-sandbox/runner.token
+        target: /run/haigong/runner.token
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/haigong-sandbox/client-ca.pem
+        target: /run/haigong/client-ca.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/haigong-sandbox/server.pem
+        target: /run/haigong/server.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/haigong-sandbox/server.key
+        target: /run/haigong/server.key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/haigong-sandbox/health-client.pem
+        target: /run/haigong/health-client.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/haigong-sandbox/health-client.key
+        target: /run/haigong/health-client.key
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/haigong-sandbox/server-ca.pem
+        target: /run/haigong/server-ca.pem
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test:
+        - CMD
+        - /opt/venv/bin/python
+        - -I
+        - -B
+        - -c
+        - |
+          import http.client, json, os, socket, ssl, sys
+          from pathlib import Path
+          try:
+              ctx = ssl.create_default_context(cafile='/run/haigong/server-ca.pem')
+              ctx.load_cert_chain('/run/haigong/health-client.pem', '/run/haigong/health-client.key')
+              peer = os.environ['RUNNER_HEALTH_SERVER_NAME']
+              token = Path(os.environ['SANDBOX_RUNNER_TOKEN_FILE']).read_text('ascii').rstrip('\r\n')
+              with socket.create_connection(('127.0.0.1', 18185), timeout=3) as conn, ctx.wrap_socket(conn, server_hostname=peer) as tls:
+                  client = http.client.HTTPConnection(peer, 18185, timeout=3)
+                  client.sock = tls
+                  client.request('GET', '/health', headers={'Authorization': 'Bearer ' + token})
+                  response = client.getresponse()
+                  alive = response.status == 200 and json.loads(response.read(4096)).get('protocol') == 2
+          except Exception:
+              alive = False
+          sys.exit(0 if alive else 1)
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 40s
+
+networks:
+  runner_net:
+    driver: bridge

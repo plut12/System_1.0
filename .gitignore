@@ -14,3 +14,6 @@ artifacts/
 local-data/
 *.log
 /workspace-assets/
+backend/.ruff_cache/
+/backend/.lark-cli/
+/catalog-folders/

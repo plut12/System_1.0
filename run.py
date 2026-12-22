@@ -292,7 +292,7 @@ class Workspace:
     # 执行安装或迁移前确认应用已停止，避免旧 Worker 与维护操作并行。
     def ensure_stopped(self):
         if any(row['state'] == 'running' for row in self.process_states()):
-            raise CommandError('请先执行 python run.py stop，安装和迁移前需要暂停应用。')
+            raise CommandError('请先执行 python run.py stop；测试和安装需暂停应用，Docker 数据服务会保留。')
 
     # 在已确认的基础设施上准备依赖、执行迁移和幂等初始化，复用已有配置。
     def setup(self):
@@ -301,7 +301,7 @@ class Workspace:
         self.npm('--version')
         if not self.python.is_file():
             self.run([sys.executable, '-m', 'venv', self.backend / 'venv'])
-        self.run([self.python, '-m', 'pip', 'install', '-r', self.backend / 'requirements.txt'])
+        self.run([self.python, '-m', 'pip', 'install', '-r', self.backend / 'requirements-dev.txt'])
         self.run(self.npm('ci', '--no-audit', '--no-fund'), cwd=self.frontend)
         self.run([sys.executable, self.root / 'scripts/init_env.py'])
 
@@ -337,8 +337,12 @@ class Workspace:
         prepared = self.python.is_file() and self.vite.is_file()
         if skip_install and not prepared:
             raise CommandError('依赖未准备好，请运行 python run.py setup，或移除 --skip-install。')
-        # 首次启动时安装依赖，后续启动复用已有环境。
-        params = ['-SkipInstall'] if skip_install or (prepared and not install) else []
+        # 复用已有 venv 和前端依赖时，仍可首次安装飞书 CLI。显式跳过安装只做离线校验。
+        params = []
+        if skip_install:
+            params.append('-SkipInstall')
+        elif prepared and not install:
+            params.append('-SkipAppInstall')
         try:
             self.script('start-dev.ps1', *params, '-PythonExe', sys.executable)
             if not self.status()['ready']:
@@ -443,6 +447,8 @@ def parser():
     sub.add_parser('setup', help='安装/更新依赖，生成缺失配置')
     sub.add_parser('migrate', help='数据库迁移与幂等初始化')
     sub.add_parser('build', help='前端类型检查与生产构建')
+    item = sub.add_parser('test', help='后端测试（先 stop，保留 Docker）')
+    item.add_argument('pytest_args', nargs=argparse.REMAINDER, help='在 -- 后追加 pytest 参数')
     item = sub.add_parser('infra', help='管理本项目 Docker 服务')
     item.add_argument('action', choices=('up', 'stop', 'status'))
     return cli
@@ -474,7 +480,7 @@ def main(argv=None):
             print('Docker 数据目录已核对：' + str(data_root) if data_root else '未配置 DOCKER_EXPECTED_WSL_DATA_ROOT。')
         elif args.command == 'logs':
             workspace.logs(args.service, args.lines, args.follow)
-        elif args.command in ('setup', 'migrate'):
+        elif args.command in ('setup', 'migrate', 'test'):
             with workspace.lock():
                 workspace.ensure_stopped()
                 if args.command == 'setup':
@@ -483,9 +489,15 @@ def main(argv=None):
                     workspace.check_docker_storage()
                     if not workspace.python.is_file():
                         raise CommandError('请先运行 python run.py setup。')
-                    workspace.run([sys.executable, workspace.root / 'scripts/init_env.py'])
-                    workspace.run([workspace.python, '-m', 'alembic', 'upgrade', 'head'], cwd=workspace.backend)
-                    workspace.run([workspace.python, '-m', 'app.bootstrap'], cwd=workspace.backend)
+                    if args.command == 'migrate':
+                        workspace.run([sys.executable, workspace.root / 'scripts/init_env.py'])
+                        workspace.run([workspace.python, '-m', 'alembic', 'upgrade', 'head'], cwd=workspace.backend)
+                        workspace.run([workspace.python, '-m', 'app.bootstrap'], cwd=workspace.backend)
+                    else:
+                        parameters = args.pytest_args
+                        if parameters and parameters[0] == '--':
+                            parameters = parameters[1:]
+                        workspace.run([workspace.python, '-m', 'pytest', *(parameters or ['backend/tests', '-q'])])
         elif args.command == 'build':
             if not workspace.vite.is_file():
                 raise CommandError('请先运行 python run.py setup。')

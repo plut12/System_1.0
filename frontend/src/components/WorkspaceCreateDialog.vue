@@ -55,7 +55,7 @@ async function create() {
 </script>
 
 <template>
-  <NModal show preset="card" :title="title" :aria-label="title" class="workspace-create-dialog"
+  <NModal show preset="card" :title="title" :aria-label="title" class="ws-modal workspace-create-dialog"
     :auto-focus="false" :mask-closable="!busy" :close-on-esc="!busy" :closable="!busy"
     @update:show="show => { if (!show && !busy) cancel() }">
     <label class="workspace-create-name">
@@ -69,7 +69,7 @@ async function create() {
     </p>
     <p v-if="failure" role="alert" class="workspace-create-error">{{ failure }}</p>
     <template #footer>
-      <div class="workspace-create-actions">
+      <div class="ws-modal-actions">
         <NButton :disabled="busy" @click="cancel">取消</NButton>
         <NButton type="primary" :loading="busy" :disabled="!name.trim()" @click="create">
           {{ connector ? '继续连接' : '创建' }}
@@ -80,10 +80,8 @@ async function create() {
 </template>
 
 <style>
-.workspace-create-dialog.n-card { width: min(480px, calc(100vw - 24px)); max-height: 90dvh; overflow: auto; }
 .workspace-create-name { display: grid; gap: 8px; }
 .workspace-create-hint, .workspace-create-error { margin: 10px 0 0; font-size: 13px; color: var(--text-muted); overflow-wrap: anywhere; }
 .workspace-create-hint code { display: block; margin-top: 3px; }
 .workspace-create-error { color: var(--danger, #c13737); }
-.workspace-create-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 </style>

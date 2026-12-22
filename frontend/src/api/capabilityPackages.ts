@@ -16,6 +16,7 @@ export interface PackageSkill {
   resource_count?: number
 }
 export interface CapabilityPackagePreview {
+  local_directory?: string
   package: PackageIdentity; agents: PackageAgent[]; skills: PackageSkill[]
   warnings: string[]; blockers: string[]; supported: boolean
   source_match?: { skill_id: string; expected_version: number; same_archive: boolean; source_version: string; upgrade_available: boolean }
@@ -24,6 +25,7 @@ export interface CapabilityPackagePreview {
 }
 export interface PackageUpdateTarget { id: string; expected_version: number; kind?: 'agent' | 'skill' }
 export interface CapabilityPackageImport {
+  local_folder?: { agent_id: string; state: string; directory: string }
   package: Omit<PackageIdentity, 'file_count'> & { filename?: string; created_at?: string }
   agents: { id: string; key: string; name: string; source_name: string; is_enabled: boolean; is_visible: boolean }[]
   skills: { id: string; key: string; name: string; source_name: string; is_enabled: boolean }[]

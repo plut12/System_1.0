@@ -224,6 +224,9 @@ def list_permissions(db: DB, ctx: CTX):
 
 # 拒绝不存在的权限编码和超出操作者有效权限集合的授权请求。
 def validate_permissions(db, ctx, permissions):
+    from app.core.config import get_settings
+    if get_settings().sandbox_code_desktop_engine and 'execution:sandbox_code' in permissions:
+        fail(403, 'CODE_SCOPE', '本机自主编程仅限指定组织的内置管理员')
     valid = set(db.scalars(select(Permission.code)))
     if not set(permissions).issubset(valid):
         fail(422, 'INVALID_PERMISSIONS', '包含未知权限')

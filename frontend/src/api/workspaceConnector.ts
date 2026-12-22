@@ -5,6 +5,7 @@ import { queryString } from './workspaces'
 export interface ConnectorBinding {
   id: string
   status: 'pairing' | 'connected'
+  create_only?: boolean
   device_name: string | null
   root_name: string | null
   online: boolean

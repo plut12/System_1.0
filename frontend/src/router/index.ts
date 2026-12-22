@@ -2,10 +2,15 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from '../stores/auth'
 import { availableManagementSections } from '../navigation/management'
+import { captureIntegrationCallback } from '../lib/integrationCallback'
+
+// 创建路由前清除 OAuth 参数，避免它们进入登录重定向、浏览历史与前端埋点。
+captureIntegrationCallback()
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/integrations/callback', component: () => import('../views/IntegrationCallbackView.vue'), meta: { title: '连接授权', public: true, authCallback: true } },
     { path: '/login', component: /** 按路由懒加载页面组件，模块代码只在实际访问时载入。 */ () => import('../views/LoginView.vue'), meta: { title: '登录', public: true } },
     { path: '/', component: /** 按路由懒加载页面组件，模块代码只在实际访问时载入。 */ () => import('../components/AppLayout.vue'), children: [
       { path: '', component: /** 按路由懒加载页面组件，模块代码只在实际访问时载入。 */ () => import('../views/WorkspaceView.vue'), meta: { title: '工作台' } },
@@ -21,6 +26,7 @@ export const router = createRouter({
       { path: 'management', component: /** 按路由懒加载页面组件，模块代码只在实际访问时载入。 */ () => import('../views/ManagementView.vue'), meta: { title: '管理与运维' }, children: [
         // 子路由使用绝对路径，以便共用分类布局时仍能打开旧书签。
         { path: '/admin/agents-skills', component: /** 按路由懒加载页面组件，模块代码只在实际访问时载入。 */ () => import('../views/AgentSkillManagementView.vue'), meta: { title: '专家与技能管理', permission: 'agents:manage', adminOnly: true } },
+        { path: '/admin/catalog-layout', component: () => import('../views/CatalogLayoutView.vue'), meta: { title: '分类与板块', permission: 'agents:manage', anyPermissions: ['agents:use', 'skills:use'], adminOnly: true } },
         { path: '/admin/evaluations', /* 打开评测中心时按需加载评测页面。 */ component: () => import('../views/evaluations/EvaluationCenterView.vue'), meta: { title: '专家评测', permission: 'evaluations:read' } },
         { path: '/admin/evaluations/runs/:id', /* 打开评测详情路由时复用评测中心页面。 */ component: () => import('../views/evaluations/EvaluationCenterView.vue'), meta: { title: '评测详情', permission: 'evaluations:read' } },
         { path: '/admin/users', component: /** 按路由懒加载页面组件，模块代码只在实际访问时载入。 */ () => import('../views/UsersView.vue'), meta: { title: '成员管理', permission: 'users:manage' } },
@@ -53,6 +59,7 @@ export function loginDestination(value: unknown) {
 router.beforeEach(/** 导航前恢复登录并检查公开路由、业务权限和管理员身份，无权限路径返回获准入口。 */ async to => {
   const auth = useAuth()
   await auth.restore()
+  if (to.meta.authCallback) { document.title = '连接授权 · 海工工作台'; return }
   if (auth.user && (to.path.startsWith('/admin/') || to.path === '/management')) {
     try { await auth.refreshUser() } catch { if (!auth.user) return loginLocation(to.fullPath) }
   }
@@ -63,5 +70,18 @@ router.beforeEach(/** 导航前恢复登录并检查公开路由、业务权限�
   if (Array.isArray(to.meta.anyPermissions) && !to.meta.anyPermissions.some(/** 按实际权限筛选可访问项，前端过滤不能替代后端授权。 */ p => auth.can(String(p)))) return '/'
   if (to.meta.adminOnly && (!auth.user?.is_system_admin || !auth.can('skills:manage'))) return '/'
   document.title = `${String(to.meta.title || '工作台')} · 海工智能工作台`
+})
+
+// 在工作台恢复首页专家草稿之前完成分流。具体技能、旧版连接和无效示例仍走原选择器。
+router.beforeResolve(async to => {
+  if (to.path !== '/' || to.query.integration !== 'feishu'
+    || (to.query.action !== undefined && to.query.example === undefined)) return
+  const auth = useAuth()
+  const user = auth.user
+  if (!user || !auth.can('agents:use') || !auth.can('chat:use')) return
+  const { prepareFeishuInput } = await import('../lib/feishuInput')
+  const id = await prepareFeishuInput(to.query, user.org.id, user.membership_id).catch(() => undefined)
+  if (!id || user !== auth.user) return
+  return { path: '/', query: { draft: id } }
 })
 

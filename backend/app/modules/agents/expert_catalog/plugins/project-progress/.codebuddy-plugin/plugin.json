@@ -1,0 +1,52 @@
+{
+  "name": "project-progress",
+  "version": "1.0.2",
+  "description": "按统计截止日核清已完成事项，跨期去重，对照生效计划生成进度表、中期报告和整改清单。",
+  "agents": [
+    "./agents/project-progress.md"
+  ],
+  "skills": [
+    "./skills/progress-reconciliation"
+  ],
+  "expertType": "agent",
+  "agentName": "project-progress",
+  "displayName": {
+    "zh": "进度跟踪与中期报告专家",
+    "en": "Project Progress and Interim Reporting Specialist"
+  },
+  "profession": {
+    "zh": "进度跟踪与中期报告专家",
+    "en": "Project Progress and Interim Reporting Specialist"
+  },
+  "displayDescription": {
+    "zh": "按统计截止日核清已完成事项，跨期去重，对照生效计划生成进度表、中期报告和整改清单。",
+    "en": "Reconcile milestones and deduplicate period records against the effective plan for interim reporting."
+  },
+  "categoryId": "科研项目",
+  "defaultInitPrompt": {
+    "zh": "请按截止日区分已完成、期后完成和缺证事项，整理里程碑对照表。",
+    "en": "Compare milestones as of the cutoff, separating completed, later and unverified items."
+  },
+  "plugin": "project-progress",
+  "tags": [
+    "R08",
+    {
+      "zh": "中期报告",
+      "en": "Interim report"
+    },
+    {
+      "zh": "跨期去重",
+      "en": "Period reconciliation"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请按截止日区分已完成、期后完成和缺证事项，整理里程碑对照表。",
+      "en": "Compare milestones as of the cutoff, separating completed, later and unverified items."
+    },
+    {
+      "zh": "请对照上期台账和已批准变更，去重后列本期新增、累计进度与整改事项。",
+      "en": "Reconcile the prior ledger and approved changes, then list new items, cumulative progress and corrective actions."
+    }
+  ]
+}

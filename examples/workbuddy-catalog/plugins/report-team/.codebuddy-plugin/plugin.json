@@ -1,0 +1,15 @@
+{
+  "name": "report-team",
+  "version": "1.0.0",
+  "description": "并行起草报告并独立复核证据。",
+  "expertType": "team",
+  "agentName": "report-lead",
+  "displayName": { "zh": "科研报告专家团", "en": "Research Report Team" },
+  "agents": ["./agents/report-lead.md", "./agents/report-writer.md", "./agents/report-reviewer.md"],
+  "skills": ["./skills/review-evidence"],
+  "teamInfo": {
+    "leadAgent": "report-lead",
+    "memberAgents": ["report-writer", "report-reviewer"]
+  },
+  "haigong": { "teamExecution": "parallel" }
+}

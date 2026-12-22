@@ -1,0 +1,60 @@
+{
+  "name": "history-editions",
+  "version": "1.0.1",
+  "description": "对照公开历史文本的篇章、术语和条号，区分重编号、文字异同与交叉引用失效，给出原页校勘记录。",
+  "agents": [
+    "./agents/history-editions.md"
+  ],
+  "skills": [
+    "./skills/edition-collation"
+  ],
+  "expertType": "agent",
+  "agentName": "history-editions",
+  "displayName": {
+    "zh": "历史文本与版本校勘专家",
+    "en": "Historical Text and Edition Specialist"
+  },
+  "profession": {
+    "zh": "历史文本与版本校勘专家",
+    "en": "Historical Text and Edition Specialist"
+  },
+  "displayDescription": {
+    "zh": "对照公开历史文本的篇章、术语和条号，区分重编号、文字异同与交叉引用失效，给出原页校勘记录。",
+    "en": "Collate historical editions at chapter and article level, distinguishing renumbering, changed wording and broken references."
+  },
+  "categoryId": "专题资料研究",
+  "defaultInitPrompt": {
+    "zh": "请为这版旧馆章程建立章节树和术语出处卡，单列扫描件中的疑字。",
+    "en": "Index the supplied historical library charter and flag uncertain readings in the scan."
+  },
+  "plugin": "history-editions",
+  "tags": [
+    "S03",
+    {
+      "zh": "版本校勘",
+      "en": "Edition comparison"
+    },
+    {
+      "zh": "术语索引",
+      "en": "Term index"
+    },
+    {
+      "zh": "交叉引用",
+      "en": "Cross-references"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请为这版旧馆章程建立章节树和术语出处卡，单列扫描件中的疑字。",
+      "en": "Index the supplied historical library charter and flag uncertain readings in the scan."
+    },
+    {
+      "zh": "请对比两版公开章程，区分条号重排、文字改动、拆分和合并，保留双方原页。",
+      "en": "Compare the two charter editions and distinguish renumbering, revisions, splits and merges with page references."
+    },
+    {
+      "zh": "请核对新版中的“见第八条”是否仍指向旧版所引的同一段。",
+      "en": "Check whether the reference to Article 8 in the new edition still leads to the intended passage."
+    }
+  ]
+}

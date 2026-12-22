@@ -1,0 +1,17 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "description": "查看选定仓库的开放 PR，按更新时间整理作者、链接和变更规模。",
+  "category": "研发协作",
+  "setup": "请管理员配置 GitHub App、授权回调和可用模型，开放 PR 读取权限。",
+  "examples": [
+    {
+      "action": "list_open_prs",
+      "draft": "按最近更新时间列出所选仓库的开放 PR，给出标题、作者、更新时间和原始链接。如果还有下一页，请说明。"
+    },
+    {
+      "action": "get_pr_summary",
+      "draft": "查看所选仓库最近更新的 3 个开放 PR，分别列出作者、增删行数、涉及文件数和原始链接。"
+    }
+  ]
+}

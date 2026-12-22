@@ -8,12 +8,14 @@ import app.models.entities  # noqa: F401
 import app.models.memory  # noqa: F401
 import app.models.agents  # noqa: F401
 import app.models.catalog  # noqa: F401
+import app.models.catalog_layout  # noqa: F401
 import app.models.tasks  # noqa: F401
 import app.models.knowledge  # noqa: F401
 import app.models.access  # noqa: F401
 import app.models.academic  # noqa: F401
 import app.models.evaluations  # noqa: F401
 import app.models.connectors  # noqa: F401
+import app.models.integrations  # noqa: F401
 import app.models.skill_market  # noqa: F401
 
 

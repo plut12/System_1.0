@@ -1,0 +1,165 @@
+{
+  "name": "project-initiation-team",
+  "version": "1.0.2",
+  "description": "从申报指南和已有成果拟申报要点，或按生效批复核对任务书与开题方案，分别列出拟议事项和已批准承诺。",
+  "expertType": "team",
+  "agentName": "project-initiation-team-lead",
+  "teamInfo": {
+    "leadAgent": "project-initiation-team-lead",
+    "memberAgents": [
+      "project-topic",
+      "project-literature",
+      "project-proposal",
+      "project-mandate",
+      "project-opening",
+      "project-evidence-audit"
+    ]
+  },
+  "members": [
+    {
+      "id": "project-initiation-team-lead",
+      "name": {
+        "zh": "立项与开题负责人",
+        "en": "Initiation Lead"
+      },
+      "profession": {
+        "zh": "立项与开题论证负责人",
+        "en": "Proposal and Research Plan Coordinator"
+      },
+      "role": "lead"
+    },
+    {
+      "id": "project-topic",
+      "name": {
+        "zh": "科研选题与需求分析专家",
+        "en": "Research Questions and Requirements"
+      },
+      "profession": {
+        "zh": "科研选题与需求分析专家",
+        "en": "Research Questions and Requirements"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-literature",
+      "name": {
+        "zh": "文献调研与综述撰写专家",
+        "en": "Literature Review"
+      },
+      "profession": {
+        "zh": "文献调研与综述撰写专家",
+        "en": "Literature Review"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-proposal",
+      "name": {
+        "zh": "项目申报书撰写专家",
+        "en": "Proposal Writing"
+      },
+      "profession": {
+        "zh": "项目申报书撰写专家",
+        "en": "Proposal Writing"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-mandate",
+      "name": {
+        "zh": "任务书撰写专家",
+        "en": "Project Mandate"
+      },
+      "profession": {
+        "zh": "任务书撰写专家",
+        "en": "Project Mandate"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-opening",
+      "name": {
+        "zh": "开题报告撰写专家",
+        "en": "Research Plan"
+      },
+      "profession": {
+        "zh": "开题报告撰写专家",
+        "en": "Research Plan"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-evidence-audit",
+      "name": {
+        "zh": "证据审校与一致性检查专家",
+        "en": "Evidence and Consistency Review"
+      },
+      "profession": {
+        "zh": "证据审校与一致性检查专家",
+        "en": "Evidence and Consistency Review"
+      },
+      "role": "member"
+    }
+  ],
+  "displayName": {
+    "zh": "立项与开题论证团",
+    "en": "Proposal and Project Initiation Team"
+  },
+  "profession": {
+    "zh": "立项与开题论证团",
+    "en": "Proposal and Project Initiation Team"
+  },
+  "displayDescription": {
+    "zh": "从申报指南和已有成果拟申报要点，或按生效批复核对任务书与开题方案，分别列出拟议事项和已批准承诺。",
+    "en": "Review an application against its call or compare an approved mandate with its research plan."
+  },
+  "categoryId": "科研协作",
+  "tags": [
+    "T01",
+    {
+      "zh": "立项申报",
+      "en": "Proposal"
+    },
+    {
+      "zh": "开题联审",
+      "en": "Plan review"
+    },
+    {
+      "zh": "批复差异",
+      "en": "Approval changes"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "根据指南和前期材料梳理选题与申报要点。尚未批复，请列明证据和待补项。",
+      "en": "Use the call and prior work to draft application points and list gaps before approval."
+    },
+    {
+      "zh": "对照已生效批复、任务书和开题稿，逐项列出指标差异、验证方法和证据位置。",
+      "en": "Cross-check the mandate and research plan against the effective approval, with sources."
+    },
+    {
+      "zh": "对读从申报到开题的材料，分别保留申报值、批准值和未解决的差异。",
+      "en": "Review the application and research plan together, preserving proposed and approved values."
+    }
+  ],
+  "defaultInitPrompt": {
+    "zh": "根据指南和前期材料梳理选题与申报要点。尚未批复，请列明证据和待补项。",
+    "en": "Use the call and prior work to draft application points and list gaps before approval."
+  },
+  "agents": [
+    "./agents/project-initiation-team-lead.md",
+    "./agents/project-topic.md",
+    "./agents/project-literature.md",
+    "./agents/project-proposal.md",
+    "./agents/project-mandate.md",
+    "./agents/project-opening.md",
+    "./agents/project-evidence-audit.md"
+  ],
+  "skills": [
+    "./skills/initiation-review"
+  ],
+  "haigong": {
+    "teamExecution": "parallel"
+  }
+}

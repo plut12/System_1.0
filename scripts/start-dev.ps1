@@ -1,5 +1,5 @@
 ﻿# 准备本地依赖与基础设施，启动前端、API 和后台进程并保存开发进程记录。
-param([switch]$SkipInstall, [string]$PythonExe = 'python')
+param([switch]$SkipInstall, [switch]$SkipAppInstall, [string]$PythonExe = 'python')
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding = [Console]::OutputEncoding
@@ -10,23 +10,43 @@ $venvPath = Join-Path $backendPath 'venv'
 $venvPython = Join-Path $venvPath 'Scripts\python.exe'
 New-Item -ItemType Directory -Path $artifactPath -Force | Out-Null
 $started = @()
+$previousFeishuMode = $env:HAIGONG_FEISHU_MODE
 Push-Location $workspaceRoot
 try {
     & $PythonExe run.py storage-check
     if ($LASTEXITCODE -ne 0) { throw 'Docker 数据位置核对失败，未初始化服务。' }
     & $PythonExe scripts/init_env.py
     if ($LASTEXITCODE -ne 0) { throw '环境配置生成失败' }
-    if (-not $SkipInstall) {
+    if (-not ($SkipInstall -or $SkipAppInstall)) {
         if (-not (Test-Path -LiteralPath $venvPython)) {
             & $PythonExe -m venv $venvPath
             if ($LASTEXITCODE -ne 0) { throw 'venv 虚拟环境创建失败' }
         }
-        & $venvPython -m pip install -r (Join-Path $backendPath 'requirements.txt')
+        & $venvPython -m pip install -r (Join-Path $backendPath 'requirements-dev.txt')
         if ($LASTEXITCODE -ne 0) { throw '后端依赖安装失败' }
         Push-Location (Join-Path $workspaceRoot 'frontend')
         try { npm ci --no-audit --no-fund; if ($LASTEXITCODE -ne 0) { throw '前端依赖安装失败' } } finally { Pop-Location }
     }
     if (-not (Test-Path -LiteralPath $venvPython)) { throw '请先不带 -SkipInstall 运行启动脚本，以创建 venv 并安装依赖。' }
+    # 仅准备运行环境。飞书授权仍由成员在系统内发起。
+    if (-not ($previousFeishuMode -or $env:HAIGONG_FEISHU_CLIENT_ID -or $env:HAIGONG_FEISHU_CLIENT_SECRET -or $env:HAIGONG_FEISHU_REDIRECT_URI)) {
+        $env:HAIGONG_FEISHU_MODE = 'cli'
+    }
+    if ($env:HAIGONG_FEISHU_MODE -eq 'cli') {
+        $cliOptions = @()
+        if ($SkipInstall) { $cliOptions += '--check' }
+        & $venvPython (Join-Path $PSScriptRoot 'install_lark_cli.py') @cliOptions
+        if ($LASTEXITCODE -ne 0) { throw '飞书 CLI 安装或完整性校验失败。若尚未安装，请运行 python scripts/install_lark_cli.py。' }
+        $desktopHost = 'npipe:////./pipe/dockerDesktopLinuxEngine'
+        $cliImage = 'python:3.11.11-slim'
+        $imageId = docker --host $desktopHost image ls --quiet $cliImage
+        if ($LASTEXITCODE -ne 0) { throw '请检查 Docker Desktop 的 Linux 引擎。' }
+        if (-not $imageId) {
+            if ($SkipInstall) { throw '飞书 CLI 缺少本地 Python 镜像。请运行 python run.py start --install。' }
+            docker --host $desktopHost pull --platform linux/amd64 $cliImage
+            if ($LASTEXITCODE -ne 0) { throw '飞书 CLI 的 Python 镜像准备失败。' }
+        }
+    }
     docker compose up -d --wait --wait-timeout 180
     if ($LASTEXITCODE -ne 0) { throw '基础设施启动失败，请检查 Docker Desktop' }
     Push-Location $backendPath
@@ -84,4 +104,7 @@ try {
         try { & (Join-Path $PSScriptRoot 'stop-dev.ps1') } catch { Write-Warning '启动回滚未完成，请运行 python run.py stop 检查。' }
     }
     throw
-} finally { Pop-Location }
+} finally {
+    $env:HAIGONG_FEISHU_MODE = $previousFeishuMode
+    Pop-Location
+}

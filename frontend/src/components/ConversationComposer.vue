@@ -8,13 +8,17 @@ import FileMentionMenu from './FileMentionMenu.vue'
 import type { WorkspaceHost } from '../api/workspaces'
 import WorkspaceControl from './WorkspaceControl.vue'
 import WorkspaceLinkButton from './WorkspaceLinkButton.vue'
+import IntegrationSourcePicker from './IntegrationSourcePicker.vue'
+import type { FeishuWrite, SourceRef } from '../lib/conversationDrafts'
 import ComposerAddMenu from './ComposerAddMenu.vue'
+import ComposerSkillTag from './ComposerSkillTag.vue'
 import ComposerModeOptions from './ComposerModeOptions.vue'
 import ExpertPickerModal from './ExpertPickerModal.vue'
 import PermissionModeControl from './PermissionModeControl.vue'
 import KnowledgePickerModal from './KnowledgePickerModal.vue'
 import { api, formatBytes, type Page } from '../api/client'
 import type { Attachment, ChatMode, ChatModel, ChatSkill } from '../api/conversation'
+import { codeInputError, matchesSkill, sameSkill, skillChoice, skillUnavailableReason, type CapabilityChoice } from '../api/turnCapabilities'
 import { enhancePrompt } from '../api/promptEnhancement'
 import { useAuth } from '../stores/auth'
 import type { KnowledgeBase } from '../api/rag'
@@ -30,18 +34,24 @@ const props = withDefaults(defineProps<{
   conversationId?: string
   draftFullAccess?: boolean
   generating: boolean; stopping?: boolean; allowDraftWhileBusy?: boolean
-  turnPicker?: boolean; turnLabel?: string
+  connectionPicker?: boolean; source?: SourceRef; sourceBlocked?: string; sourcePlan?: boolean
+  feishuWrite?: FeishuWrite
+  turnPicker?: boolean; turnLabel?: string; codeTask?: boolean
   agent?: { name: string; key?: string; releaseId?: string }
   expertDraft?: boolean
   agentFiles?: boolean; attachmentSubmitLabel?: string; placeholder?: string; hint?: string; agentSettingsLabel?: string; agentFilesUnavailableReason?: string
   agentChangeDisabledReason?: string
   skills?: ChatSkill[]; selectedSkill?: ChatSkill | null
+  turnSkill?: CapabilityChoice; canPinSkill?: boolean; customQuery?: boolean
   mode?: ChatMode
   knowledge?: KnowledgeBase[]; knowledgeIds?: string[]
   applyKnowledge?: (ids: string[]) => Promise<void>
 }>(), { draftFullAccess: undefined })
 const emit = defineEmits<{
-  'turn-picker': [filter?: 'expert' | 'skill']
+  'update:source': [value: SourceRef | undefined]
+  'update:feishuWrite': [value: FeishuWrite | undefined]
+  'turn-picker': [filter?: 'expert' | 'skill', command?: { draft: string; remaining: string }]
+  'remove-turn-skill': []; 'pin-skill': []
   'update:readAttachments': [value: boolean]
   'update:draftFullAccess': [value: boolean]
   'update:draft': [value: string]; 'update:attachments': [value: Attachment[]]; 'model-change': [value: string | null]
@@ -64,6 +74,11 @@ const contextPending = computed(() => permissionBlocked.value || workspacePendin
 const contextBarId = useId()
 const fileInput = ref<HTMLInputElement>(), uploading = ref(false), uploadName = ref('')
 const textInput = ref<HTMLTextAreaElement>()
+const skillTag = ref<InstanceType<typeof ComposerSkillTag>>()
+const skillPrefix = ref<HTMLElement>()
+const activeSkill = computed(() => props.turnSkill || (props.selectedSkill ? skillChoice(props.selectedSkill) : undefined))
+const skillDescription = computed(() => props.selectedSkill?.description
+  ?? props.skills?.find(item => sameSkill(props.turnSkill?.selection, item))?.description)
 const draftLimit = computed(() => props.agent ? 6000 : 20000)
 const draftSize = computed(() => textLength(props.draft))
 const nearLimit = computed(() => draftSize.value >= draftLimit.value * 0.9)
@@ -136,6 +151,8 @@ function positionModelMenu() {
     '--composer-menu-center': `${left - (rect.left + (rect.width - width) / 2)}px`,
   }
 }
+const sourcePicker = ref<InstanceType<typeof IntegrationSourcePicker>>()
+const feishuEntry = computed(() => router.currentRoute.value.path === '/' && router.currentRoute.value.query.integration === 'feishu')
 const addMenu = ref<InstanceType<typeof ComposerAddMenu>>(), expertPickerOpen = ref(false)
 type ToolbarMenu = 'add' | 'mode' | 'workspace' | 'permission'
 const toolbarMenu = ref<ToolbarMenu | null>(null)
@@ -239,23 +256,37 @@ let resizeObserver: ResizeObserver | undefined
 function resizeInput() {
   const input = textInput.value
   if (!input) return
+  // 只缩进首行。长文出现滚动条时将标签放在独立行，避免覆盖滚动中的文字。
+  const container = input.parentElement!
+  container.classList.remove('skill-stacked')
+  if (skillPrefix.value) container.style.setProperty('--skill-indent', (skillPrefix.value.offsetWidth + 8) + 'px')
   input.style.height = '0px'
   input.style.height = `${input.scrollHeight}px`
+  if (skillPrefix.value && input.scrollHeight > input.clientHeight + 1) container.classList.add('skill-stacked')
 }
+watch(skillPrefix, (element, old) => {
+  if (old) resizeObserver?.unobserve(old)
+  if (element) resizeObserver?.observe(element)
+  resizeInput()
+}, { flush: 'post' })
 watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而非整个表单或路由对象。 */ () => props.draft, /** 草稿变化后等待 DOM 更新，再按内容调整输入框高度。 */ () => { void nextTick(resizeInput) }, { flush: 'post' })
 onMounted(/** 挂载后测量文本框并观察宽度变化，只在布局需要时重新计算高度。 */ () => {
   resizeInput()
   let width = 0
   resizeObserver = new ResizeObserver(/** 尺寸变化时更新实际视口或输入宽度，仅在需要时重排并尊重用户的滚动跟随选择。 */ entries => {
     const inputWidth = entries.find(entry => entry.target === textInput.value)?.contentRect.width
-    if (inputWidth !== undefined && inputWidth !== width) { width = inputWidth; resizeInput() }
+    if (entries.some(entry => entry.target === skillPrefix.value) || (inputWidth !== undefined && inputWidth !== width)) {
+      width = inputWidth ?? width
+      resizeInput()
+    }
     if (modelMenuOpen.value) positionModelMenu()
   })
   if (textInput.value) resizeObserver.observe(textInput.value)
+  if (skillPrefix.value) resizeObserver.observe(skillPrefix.value)
   if (modelAnchor.value) resizeObserver.observe(modelAnchor.value)
 })
 onUnmounted(/** 组件卸载时取消所属观察、订阅或计时资源，并阻止旧异步响应继续写入页面。 */ () => resizeObserver?.disconnect())
-defineExpose({ focus: () => textInput.value?.focus(), browseExperts })
+defineExpose({ focus: () => textInput.value?.focus(), browseExperts, showSkillSettings: () => skillTag.value?.showSettings() })
 const pickerOpen = ref(false), filesLoading = ref(false), filesError = ref('')
 const addMenuDisabled = computed(() => props.busy || uploading.value || enhancing.value || pickerOpen.value
   || expertPickerOpen.value || expertActionsOpen.value || knowledgePickerOpen.value)
@@ -295,18 +326,31 @@ function markWorkspaceLink(file: Attachment) {
   emit('update:attachments', props.attachments.map(current => current.id === file.id ? file : current))
 }
 function addWorkspaceFile(file: Attachment) {
+  if (props.codeTask) {
+    const issue = codeInputError([...props.attachments.filter(item => item.id !== file.id), file])
+    if (issue) { toast.warning(issue); return false }
+  }
   const existing = props.attachments.find(f => f.id === file.id)
   if (existing) {
     emit('update:attachments',props.attachments.map(f=>f.id === file.id ? file : f))
   } else if (props.attachments.length < limit) emit('update:attachments',[...props.attachments,file])
   else {toast.warning('每条消息最多添加 10 个附件');return false}
-  if (props.askFilesEnabled && !expertContext.value && props.mode !== 'plan') emit('update:readAttachments',true)
+  if (!props.codeTask && props.askFilesEnabled && !expertContext.value && props.mode !== 'plan') emit('update:readAttachments',true)
   void nextTick(()=>textInput.value?.focus())
   return true
 }
 const modelMenuOpen = ref(false)
 /** 将技能选择或移除交给父级持久化，输入区不自行改写会话绑定。 */
-function chooseSkill(value: string | null) { emit('skill-change', value) }
+function chooseSkill(value: string | null) {
+  if (modeMenuDisabled.value) return
+  emit('skill-change', value)
+  void nextTick(() => textInput.value?.focus())
+}
+function removeSkill() {
+  if (modeMenuDisabled.value) return
+  if (props.turnSkill) emit('remove-turn-skill')
+  else chooseSkill(null)
+}
 const slash = ref<{ start: number; end: number; query: string }>()
 const activeOption = ref(0)
 const skillListId = useId()
@@ -316,7 +360,7 @@ const mentionListId = useId()
 const mention = ref<{ start: number; end: number; query: string }>()
 const canMention = computed(() => auth.can('files:read') && (!expertContext.value || props.agentFiles)
   && !workspace?.conversation.value?.project_workspace_archived)
-const canPickSkill = computed(() => props.turnPicker && auth.can('skills:use'))
+const canPickSkill = computed(() => !props.codeTask && props.turnPicker && auth.can('skills:use'))
 const mentionDisabled = computed(() => !canMention.value || modeMenuDisabled.value || workspacePending.value)
 function detectTokens() {
   detectSlash()
@@ -354,12 +398,9 @@ watch(() => props.draft, value => {
   const token = mention.value
   if (token && value.slice(token.start, token.end) !== '@' + token.query) mention.value = undefined
 })
-const slashSkills = computed(() => {
-  const query = slash.value?.query.toLowerCase() || ''
-  return (props.skills || []).filter(skill => skill.chat_available &&
-    (skill.runtime?.mode !== 'tool_guided' || auth.can('agents:use')) &&
-    (skill.name.toLowerCase().includes(query) || skill.key.toLowerCase().includes(query)))
-})
+const slashSkills = computed(() => (props.skills || []).filter(skill =>
+  !skillUnavailableReason(skill, auth.can('agents:use')) && matchesSkill(skill, slash.value?.query || '')))
+watch(slashSkills, () => { activeOption.value = 0 })
 function detectSlash() {
   const input = textInput.value
   if (!input || !canPickSkill.value || modeMenuDisabled.value || document.activeElement !== input ||
@@ -374,12 +415,12 @@ function detectSlash() {
 }
 function acceptSlash(skill?: ChatSkill) {
   const token = slash.value, input = textInput.value
-  if (!token || !input || modeMenuDisabled.value) return
+  if (!token || !input || modeMenuDisabled.value || !canPickSkill.value || input.value !== props.draft) return
   const before = input.value.slice(0, token.start), after = input.value.slice(token.end)
   const rest = (!before || /\s$/.test(before)) ? after.replace(/^ /, '') : after
-  updateDraft(before + rest)
   slash.value = undefined
-  if (!skill) { emit('turn-picker'); return }
+  if (!skill) { emit('turn-picker', undefined, { draft: input.value, remaining: before + rest }); return }
+  updateDraft(before + rest)
   chooseSkill(skill.id)
   void nextTick(() => { input.focus(); input.setSelectionRange(before.length, before.length) })
 }
@@ -420,9 +461,9 @@ const renderModelLabel = (option: { label?: string | number; value?: string | nu
 }
 const limit = 10
 /** 根据当前模式、模型和权限区分规划读取与保存附件。 */
-const planFiles = computed(() => !expertContext.value && props.mode === 'plan' && auth.can('files:read') && auth.can('agents:use') && !!props.modelId && props.attachments.length > 0)
+const planFiles = computed(() => !expertContext.value && (props.codeTask || props.mode === 'plan') && auth.can('files:read') && auth.can('agents:use') && !!props.modelId && props.attachments.length > 0)
 // 缺少模型或规划不接收当前附件时切换到仅保存模式。
-const canReadAskFiles = computed(() => props.askFilesEnabled && !expertContext.value && props.mode === 'ask' && !!props.modelId && auth.can('files:read') && props.attachments.length > 0)
+const canReadAskFiles = computed(() => !props.codeTask && props.askFilesEnabled && !expertContext.value && props.mode === 'ask' && !!props.modelId && auth.can('files:read') && props.attachments.length > 0)
 const chooseAttachmentUse = computed(() => canReadAskFiles.value && !props.turnLabel)
 const askFiles = computed(() => canReadAskFiles.value && (!chooseAttachmentUse.value || (props.readAttachments ?? auth.user?.chat_read_attachments ?? false)))
 const saveOnly = computed(() => !props.modelId || (props.attachments.length > 0 && !planFiles.value && !askFiles.value))
@@ -435,6 +476,7 @@ const inputPlaceholder = computed(() => {
   if (planFiles.value) return '描述希望依据文件完成的任务…'
   if (props.attachments.length) return '添加文字说明，与附件一起保存…'
   if (!props.modelId) return '记录想法，或先选择一个对话模型…'
+  if (activeSkill.value) return '输入本次任务要求…'
 
   const shortcuts = []
   if (canMention.value) shortcuts.push('@ 添加上下文')
@@ -450,6 +492,10 @@ async function upload(event: Event) {
   const input = event.target as HTMLInputElement, incoming = Array.from(input.files || [])
   input.value = ''
   if (!incoming.length || props.busy || uploading.value) return
+  if (props.codeTask) {
+    const issue = codeInputError([...props.attachments, ...incoming.map(f => ({ name: f.name, size_bytes: f.size, status: 'ready' }))])
+    if (issue) { toast.warning(issue); return }
+  }
   if (props.attachments.length + incoming.length > limit) { toast.warning('每条消息最多添加 10 个附件'); return }
   if (incoming.some(/** 检查是否存在超过单文件 20 MiB 上限的上传，整批提交前先拒绝。 */ file => file.size > 20 * 1024 * 1024)) { toast.warning('单个附件不能超过 20 MiB'); return }
   const scope = props.scopeKey
@@ -492,9 +538,16 @@ function toggle(file: Attachment, checked: boolean) {
 /** 把面板勾选结果交给当前输入区，然后关闭选择器，不提前保存消息。 */
 function searchFiles() { filePage.value = 1; void loadFiles() }
 // 保留文件选择器当前已选附件，关闭弹窗后打开本地上传入口。
-function uploadFromPicker() { emit('update:attachments', [...picked.value]); pickerOpen.value = false; fileInput.value?.click() }
+function uploadFromPicker() {
+  confirmFiles()
+  if (!pickerOpen.value) fileInput.value?.click()
+}
 // 将本次选择的文件一次性传给输入区，关闭文件选择器。
-function confirmFiles() { emit('update:attachments', [...picked.value]); pickerOpen.value = false }
+function confirmFiles() {
+  const issue = props.codeTask && picked.value.length && codeInputError(picked.value)
+  if (issue) { toast.warning(issue); return }
+  emit('update:attachments', [...picked.value]); pickerOpen.value = false
+}
 /** 同步模型下拉显示状态，忙碌期间不弹出选择菜单。 */
 function showModels(value: boolean) {
   modelMenuOpen.value = value
@@ -516,6 +569,12 @@ function submit() {
 /** 处理发送快捷键，输入法组合状态不提交，Shift+Enter 保留换行。 */
 function keydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Backspace' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey
+      && props.turnSkill && !props.draft && !modeMenuDisabled.value) {
+    event.preventDefault()
+    removeSkill()
+    return
+  }
   if (mention.value && mentionMenu.value?.keydown(event)) return
   if (slash.value) {
     const options = slashSkills.value
@@ -526,14 +585,14 @@ function keydown(event: KeyboardEvent) {
       document.getElementById(skillListId + '-' + activeOption.value)?.scrollIntoView({block: 'nearest'})
       return
     }
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if ((event.key === 'Enter' || (event.key === 'Tab' && options.length)) && !event.shiftKey) {
       event.preventDefault()
       if (options[activeOption.value]) acceptSlash(options[activeOption.value])
       else slash.value = undefined
       return
     }
   }
-  if (props.turnPicker && !props.draft && !modeMenuDisabled.value && event.key === '/' && !auth.can('skills:use')) {
+  if (!props.codeTask && props.turnPicker && !props.draft && !modeMenuDisabled.value && event.key === '/' && !auth.can('skills:use')) {
     event.preventDefault(); emit('turn-picker'); return
   }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit() }
@@ -612,13 +671,13 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
     <form class="composer chat-composer" @submit.prevent="submit" @keydown="speechKeydown">
       <slot name="context" />
       <div v-if="attachments.length || uploading" class="composer-attachments" :aria-label="askFiles ? '待提问附件' : planFiles ? '待规划读取附件' : '待保存附件'">
-        <div v-for="file in attachments" :key="file.id" class="draft-attachment"><span class="attachment-file-icon"><FileText :size="19" /></span><span><strong :title="file.name">{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}<template v-if="file.workspace_source_id"> · {{file.workspace_source_name || '项目引用'}}</template><template v-if="!expertContext"> · {{ askFiles ? '随问题读取' : planFiles ? '待规划读取' : turnLabel ? '随任务提交' : '仅保存' }}</template></small></span><WorkspaceLinkButton :file="file" @linked="markWorkspaceLink"/><button type="button" class="icon-button" :aria-label="`移除附件 ${file.name}`" title="从本条消息移除附件" :disabled="busy || uploading" @click="remove(file.id)"><X :size="14" /></button></div>
+        <div v-for="file in attachments" :key="file.id" class="draft-attachment"><span class="attachment-file-icon"><FileText :size="19" /></span><span><strong :title="file.name">{{ file.name }}</strong><small>{{ formatBytes(file.size_bytes) }}<template v-if="file.workspace_source_id"> · {{file.workspace_source_name || '项目引用'}}</template><template v-if="!expertContext"> · {{ codeTask ? '授权后只读' : askFiles ? '随问题读取' : planFiles ? '待规划读取' : turnLabel ? '随任务提交' : '仅保存' }}</template></small></span><WorkspaceLinkButton v-if="!codeTask" :file="file" @linked="markWorkspaceLink"/><button type="button" class="icon-button" :aria-label="`移除附件 ${file.name}`" title="从本条消息移除附件" :disabled="busy || uploading" @click="remove(file.id)"><X :size="14" /></button></div>
         <span v-if="uploading" class="upload-progress" role="status"><NSpin :size="14" /> 正在上传 {{ uploadName }}</span>
       </div>
       <div v-if="chooseAttachmentUse" class="composer-attachment-guidance">
         <NCheckbox :checked="!!askFiles" :disabled="busy || uploading || modelSaving || enhancing" @update:checked="value => emit('update:readAttachments', value)">本次读取附件</NCheckbox>
       </div>
-      <div v-else-if="planFiles" class="composer-attachment-guidance" role="status">
+      <div v-else-if="planFiles && !codeTask" class="composer-attachment-guidance" role="status">
         <strong>确认计划后将读取所选文件</strong>
         <button type="button" :disabled="busy || contextPending || uploading || modelSaving || enhancing" @click="emit('save-only')">仅保存到会话</button>
       </div>
@@ -627,16 +686,34 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
         <span>{{ askFilesEnabled ? '选择可用模型后可基于文件提问。' : '当前可将原件保存到会话。' }}</span>
         <div><button v-if="auth.can('rag:read')" type="button" :disabled="busy || uploading" @click="router.push('/knowledge')">加入知识库后提问</button><button v-if="auth.can('agents:use')" type="button" :disabled="busy || uploading" @click="browseExperts">选择专家查看能力</button></div>
       </div>
+      <IntegrationSourcePicker v-if="(connectionPicker || source || feishuWrite || feishuEntry) && auth.can('agents:use')" ref="sourcePicker"
+        :model-value="source" :scope="scopeKey" :draft="draft" :disabled="busy || uploading || modelSaving"
+        :feishu-write="feishuWrite" :allow-write="!agent && !expertDraft && !turnLabel && !codeTask"
+        @write="emit('update:feishuWrite', $event)" @ask="emit('mode-change', 'ask')"
+        :requires-plan="!!sourcePlan" :model-label="selectedModelTitle" :model-id="modelId" :models="models"
+        :blocked="sourceBlocked || (attachments.length ? '仅支持一份外部来源，请先移除附件。' : '')"
+        @plan="emit('mode-change', 'plan')" @example="updateDraft" @update:model-value="emit('update:source', $event)" />
       <slot name="turn-selection" />
       <div class="skill-input" @focusout="leaveSlash">
+      <div v-if="activeSkill" ref="skillPrefix" class="skill-prefix">
+        <ComposerSkillTag ref="skillTag" :choice="activeSkill" :pinned="!!selectedSkill"
+          :description="skillDescription" :can-pin="canPinSkill" :custom-query="customQuery"
+          :disabled="modeMenuDisabled" @pin="emit('pin-skill')" @remove="removeSkill">
+          <slot name="skill-settings" />
+        </ComposerSkillTag>
+      </div>
       <FileMentionMenu v-if="mention" ref="mentionMenu" :list-id="mentionListId" :conversation-id="conversationId"
         :space="mentionSpace" :archived="workspace?.conversation.value?.project_workspace_archived"
         :query="mention.query" :attachments="attachments" :limit="limit" @select="acceptMention" @close="closeMention" />
       <div v-if="slash" class="slash-menu">
         <div :id="skillListId" role="listbox" aria-label="本轮可调用技能" class="slash-options">
           <button v-for="(item, i) in slashSkills" :id="skillListId + '-' + i" :key="item.id" type="button" role="option"
-            :aria-selected="i === activeOption" :title="item.description + ' · ' + item.key" tabindex="-1" @mousedown.prevent @click="acceptSlash(item)">
-            <Layers :size="15" /><strong>{{ item.name }}</strong><small>{{ item.release_no ? '发布 v' + item.release_no : 'v' + item.version }}</small>
+            :aria-selected="i === activeOption" :aria-label="item.name + ' ' + (item.release_no ? '发布 v' + item.release_no : 'v' + item.version)"
+            :title="item.description + ' · ' + item.key" tabindex="-1" @mousedown.prevent @click="acceptSlash(item)">
+            <Layers :size="16" />
+            <span><strong>{{ item.name }}</strong><small>{{ item.description || item.key }}</small></span>
+            <Check v-if="sameSkill(activeSkill?.selection, item)" :size="15" aria-label="已选" />
+            <small>{{ item.release_no ? '发布 v' + item.release_no : 'v' + item.version }}</small>
           </button>
         </div>
         <p v-if="!slashSkills.length" role="status">{{ optionsLoading ? '正在加载技能…' : optionsError || '没有匹配的可用技能' }}</p>
@@ -659,10 +736,10 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
       <div class="chat-composer-toolbar">
         <div class="composer-tools">
           <!-- 能力标签紧跟添加按钮；对话模式与专家仍使用原有选择及执行流程。 -->
-          <ComposerAddMenu ref="addMenu" :suppress-hint="toolbarMenu !== null || modelMenuOpen" :show="toolbarMenu === 'add'" @update:show="setToolbarMenu('add', $event)" :turn-picker="turnPicker" @turn-picker="emit('turn-picker')" :ask-files-enabled="askFilesEnabled" :disabled="addMenuDisabled" :scope-key="scopeKey" :agent="agent" :expert-draft="expertDraft" :show-agent-settings="!!conversationId && !expertDraft" :agent-files="agentFiles" :agent-settings-label="agentSettingsLabel" :agent-files-unavailable-reason="agentFilesUnavailableReason" :mode="mode" @pick-knowledge="openKnowledge" :skills="skills || []" :selected-skill="selectedSkill" :options-loading="optionsLoading" :options-error="optionsError" @upload="fileInput?.click()" @pick-files="openFiles" @agent-settings="emit('agent-settings')" @agent-change="(key, releaseId, name) => emit('agent-change', key, releaseId, name)" @skill-change="chooseSkill" @mode-change="emit('mode-change', $event)" @refresh-options="emit('refresh-models')" @browse-agents="browseExperts" @browse-skills="router.push({path:'/agents',query:{tab:'skills', from:conversationId}})" />
+          <ComposerAddMenu ref="addMenu" :connection-picker="connectionPicker" @connection-picker="sourcePicker?.show()" :code-task="codeTask" :suppress-hint="toolbarMenu !== null || modelMenuOpen" :show="toolbarMenu === 'add'" @update:show="setToolbarMenu('add', $event)" :turn-picker="turnPicker" @turn-picker="emit('turn-picker')" :ask-files-enabled="askFilesEnabled" :disabled="addMenuDisabled" :scope-key="scopeKey" :agent="agent" :expert-draft="expertDraft" :show-agent-settings="!!conversationId && !expertDraft" :agent-files="agentFiles" :agent-settings-label="agentSettingsLabel" :agent-files-unavailable-reason="agentFilesUnavailableReason" :mode="mode" @pick-knowledge="openKnowledge" :skills="skills || []" :active-skill="activeSkill?.selection" :options-loading="optionsLoading" :options-error="optionsError" @upload="fileInput?.click()" @pick-files="openFiles" @agent-settings="emit('agent-settings')" @agent-change="(key, releaseId, name) => emit('agent-change', key, releaseId, name)" @skill-change="chooseSkill" @mode-change="emit('mode-change', $event)" @refresh-options="emit('refresh-models')" @browse-agents="browseExperts" @browse-skills="router.push({path:'/agents',query:{tab:'skills', from:conversationId}})" />
           <!-- 在首页移动原有控件，发送首条消息后继续使用同一份空间与权限状态。 -->
           <Teleport defer :to="'#' + contextBarId" :disabled="!landing">
-            <WorkspaceControl :show="toolbarMenu === 'workspace'" :disabled="modeMenuDisabled"
+            <WorkspaceControl :show="toolbarMenu === 'workspace'" :disabled="modeMenuDisabled || (!!codeTask && !workspace?.selection.value)"
               @update:show="setToolbarMenu('workspace', $event)" @reference="addWorkspaceFile"
               @focus-input="textInput?.focus()" @blocked="workspacePending = $event" />
             <PermissionModeControl :show="toolbarMenu === 'permission'" :conversation-id="conversationId" :draft-full-access="draftFullAccess"
@@ -703,7 +780,6 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
           </div></div>
           <slot name="tools" />
           <div v-if="!agent && knowledgeIds?.length" class="composer-skill-context"><span v-for="id in visibleKnowledgeIds" :key="id" class="composer-skill-chip"><FolderOpen :size="15" /><strong>{{ knowledge?.find(/* 按已选标识匹配知识库选项。 */ item => item.id === id)?.name || '知识库已不可用' }}</strong><button type="button" :aria-label="`移除知识库 ${knowledge?.find(/* 按已选标识查找知识库显示信息。 */ item => item.id === id)?.name || ''}`" :disabled="busy" @click="emit('knowledge-change', knowledgeIds.filter(/* 从当前选择中移除点击的知识库。 */ value => value !== id))"><X :size="13" /></button></span><button v-if="(knowledgeIds?.length || 0) > 3" type="button" class="composer-knowledge-more" :disabled="busy" aria-label="查看全部已选知识库" @click="openKnowledge">另 {{ knowledgeIds!.length - 2 }} 个</button></div>
-          <div v-if="!agent && selectedSkill" class="composer-skill-context"><span class="composer-skill-chip"><Layers :size="15" /><strong :title="selectedSkill.name">{{ selectedSkill.name }}</strong><small>{{ selectedSkill.release_no ? '发布 v' + selectedSkill.release_no : 'v' + selectedSkill.version }}</small><button type="button" aria-label="移除技能" title="移除当前技能" :disabled="busy" @click="chooseSkill(null)"><X :size="13" /></button></span></div>
         </div>
         <div class="composer-submit-tools">
           <NTooltip placement="top" :show-arrow="false" :style="enhancementTooltipStyle">
@@ -735,7 +811,8 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
       <div v-if="speechActive" class="composer-speech-status" role="status" aria-live="polite"><span class="composer-speech-dot" aria-hidden="true" /><span>{{ speechState === 'starting' ? '正在启用麦克风…' : speechState === 'stopping' ? '正在完成识别…' : '正在聆听，点击麦克风结束' }}<small>{{ speechInterim || '中文语音将写入草稿，可编辑后发送。' }}</small></span><button type="button" @click="speech.cancel()" aria-label="结束语音输入"><X :size="16" /></button></div>
       <p v-if="speechError" class="composer-speech-error" role="alert">{{ speechError }}</p>
       <p v-if="!agent && selectedSkill && !selectedSkill.chat_available" class="composer-skill-unavailable" role="alert">{{ selectedSkill.chat_unavailable_reason }}</p>
-      <input ref="fileInput" type="file" class="sr-only" multiple aria-label="上传会话附件" accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg" @change="upload" />
+      <input ref="fileInput" type="file" class="sr-only" multiple aria-label="上传会话附件"
+        :accept="codeTask ? '.csv,.xlsx,.txt,.md' : '.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg'" @change="upload" />
     </form>
     <div v-show="landing" :id="contextBarId" class="composer-context-bar" role="group" aria-label="会话工作空间与执行权限"></div>
     </div>
@@ -761,12 +838,24 @@ watch(/** 明确声明本监听器的响应式来源，只跟踪相关字段而�
 </template>
 
 <style scoped>
-.skill-input{position:relative}
-.slash-menu{position:absolute;z-index:12;left:0;bottom:100%;width:min(360px,100%);padding:5px;background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 22px #10202d22}
+.skill-input { position: relative; }
+.skill-prefix { display: flex; width: fit-content; max-width: calc(100% - 10px); margin: 0 5px 5px; }
+@media (pointer: fine) {
+  @container composer (min-width: 480px) {
+    .skill-input:not(.skill-stacked) .skill-prefix { position: absolute; z-index: 1; top: 2px; max-width: 45%; }
+    .skill-input:not(.skill-stacked) .skill-prefix ~ textarea { text-indent: var(--skill-indent); }
+  }
+}
+.slash-menu{position:absolute;z-index:12;left:0;bottom:100%;width:min(410px,100%);padding:5px;background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 22px #10202d22}
 .slash-options{max-height:min(230px,32dvh);overflow-y:auto}
 .slash-menu button{display:flex;align-items:center;gap:8px;width:100%;padding:8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .slash-options button[aria-selected=true],.slash-menu button:hover{background:var(--surface-hover)}
-.slash-options small{margin-left:auto;white-space:nowrap}.slash-menu small,.slash-menu p,.slash-menu .all-capabilities{color:var(--text-secondary);font-size:12px}
+.slash-options button > span { min-width: 0; flex: 1; }
+.slash-options strong,.slash-options span small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.slash-options strong { font-size: 13px; font-weight: 550; }
+.slash-options button > small, .slash-options svg { flex: none; white-space: nowrap; }
+.slash-options svg { color: var(--accent); }
+.slash-menu small,.slash-menu p,.slash-menu .all-capabilities{color:var(--text-secondary);font-size:12px}
 .composer-limit-warning,.composer-character-count{margin:4px 4px 8px;font-size:12px;line-height:1.5}
 .composer-limit-warning{color:var(--text-primary)}
 .composer-limit-warning:empty{margin:0}

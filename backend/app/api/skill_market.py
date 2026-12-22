@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.api.deps import CTX, DB, require
 from app.api.capability_library import add_reference
-from app.api.catalog_admin import SkillReleasePublish
+from app.schemas_catalog import SkillReleasePublish
 from app.core.errors import fail
 from app.integrations import skillhub
 from app.models.skill_market import MemberSkillSuite

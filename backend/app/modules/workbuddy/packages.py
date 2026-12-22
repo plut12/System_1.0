@@ -33,6 +33,9 @@ TEXT_SUFFIXES = {'.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.py', '.
                  '.css', '.xml', '.rst', '.license', '.sql', '.bib', '.ris'}
 SCRIPT_SUFFIXES = {'.py', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.sh', '.ps1'}
 WINDOWS_RESERVED = re.compile(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)', re.I)
+PRIVATE_FILE = re.compile(
+    r'(^|[._-])(?:credentials?|secrets?|passwords?|tokens?|id_rsa|id_ed25519|id_dsa|id_ecdsa)(?:[._-]|$)'
+    r'|\.(?:key|pem|p12|pfx|jks|kdbx)$', re.I)
 
 
 # 将归档解析错误转换为统一业务错误码和面向用户的提示。
@@ -101,12 +104,14 @@ def _is_text(path: str) -> bool:
 
 
 # 限量读取 ZIP 或压缩 TAR 的成员，检查目录冲突、实际解压大小及文本编码，只返回内存资源和清单。
-def _read_archive(data: bytes, *, asset_path: str | None = None) -> tuple[dict[str, str], list[str], int, dict[str, bytes]]:
+def _read_archive(data: bytes, *, asset_path: str | None = None, collect_bytes: bool = False,
+                  folder_skill: bool = False) -> tuple[dict[str, str], dict[str, int], int, dict[str, bytes]]:
+    from app.modules.workbuddy import folder_skills
     if not data or len(data) > MAX_ARCHIVE_BYTES:
         fail(413, 'PACKAGE_TOO_LARGE', '实现包为空或超过16 MiB上传限制')
     texts: dict[str, str] = {}
     assets: dict[str, bytes] = {}
-    files: list[str] = []
+    files: dict[str, int] = {}
     seen: dict[str, tuple[str, bool]] = {}
     expanded = text_bytes = members = 0
 
@@ -119,6 +124,8 @@ def _read_archive(data: bytes, *, asset_path: str | None = None) -> tuple[dict[s
         path = normalize_path(name, allow_root=directory)
         if not path:
             return
+        if folder_skill:
+            folder_skills.validate_path(path, directory)
         folded = path.casefold()
         if folded in seen:
             invalid('包内存在重复路径或大小写冲突', 'PACKAGE_DUPLICATE_PATH')
@@ -151,16 +158,23 @@ def _read_archive(data: bytes, *, asset_path: str | None = None) -> tuple[dict[s
         if size < 0 or size > MAX_EXPANDED_BYTES - expanded:
             fail(413, 'PACKAGE_EXPANDED_TOO_LARGE', '包解压总量超过40 MiB')
         expanded += size
-        files.append(path)
+        files[path] = size
         # 二进制文件按大小限制读取，以核对归档 CRC 和完整性。
         # 其字节不进入模型上下文，同时检查解压后的实际增长。
         raw = reader(size + 1)
         if len(raw) != size:
             invalid('包内文件大小与归档记录不一致')
+        if collect_bytes:
+            assets[path] = raw
         if asset_path and size <= MAX_AVATAR_BYTES and (path == asset_path or path.endswith('/' + asset_path)):
             assets[path] = raw
-        if not _is_text(path):
+        # 独立目录的脚本及其词典等附属数据只保留在归档，禁止进入模型的文本资源集合。
+        if folder_skill and (path.startswith('scripts/') or PurePosixPath(path).suffix.lower() in SCRIPT_SUFFIXES):
             return
+        if asset_path or not _is_text(path):
+            return
+        if folder_skill and path in folder_skills.META_FILES:
+            raw = folder_skills.clean_metadata(raw)
         if len(raw) > MAX_TEXT_BYTES:
             fail(413, 'PACKAGE_TEXT_TOO_LARGE', '单个文本资源超过256 KiB')
         text_bytes += len(raw)
@@ -238,11 +252,17 @@ def avatar_path(manifest: dict) -> str | None:
 
 def avatar_png(data: bytes, path: str) -> bytes | None:
     """从已声明的包内相对路径读取位图，限制尺寸并重编码为目录缩略图。"""
+    from app.modules.workbuddy.folder_skills import ICONS
     try:
         _, paths, _, assets = _read_archive(data, asset_path=path)
         manifest = next((name for name in paths if any(
             name == tail or name.endswith('/' + tail) for tail in MANIFEST_PATHS)), None)
-        raw = assets.get(_manifest_directory(manifest) + path) if manifest else None
+        if manifest:
+            raw = assets.get(_manifest_directory(manifest) + path)
+        elif path in ICONS and 'SKILL.md' in paths:
+            raw = assets.get(path)
+        else:
+            return None
         if not raw:
             return None
         with Image.open(io.BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as image:
@@ -413,9 +433,14 @@ def _labels(value: Any, limit: int = 12) -> list[str]:
     return [item for raw in value if (item := localized(raw))][:limit]
 
 
-def parse_package(data: bytes, filename: str, namespace: str | None = None) -> dict:
+def parse_package(data: bytes, filename: str, namespace: str | None = None, *, folder_skill: bool = False) -> dict:
     """在内存中规范化单个归档供预览和导入复用，不写磁盘或数据库。"""
-    texts, paths, expanded, _ = _read_archive(data)
+    from app.modules.workbuddy import folder_skills
+
+    texts, sizes, expanded, _ = _read_archive(data, folder_skill=folder_skill)
+    warnings, blockers = [], []
+    skill_header = None
+    paths = list(sizes)
     manifests = [path for path in paths if any(path == tail or path.endswith('/' + tail) for tail in MANIFEST_PATHS)]
     if len(manifests) > 1:
         invalid('每个实现包只能包含一个插件清单', 'PACKAGE_MANIFEST_AMBIGUOUS')
@@ -448,16 +473,27 @@ def parse_package(data: bytes, filename: str, namespace: str | None = None) -> d
             invalid('独立Skill包装目录外存在其他文件')
         texts = {path.removeprefix(prefix): text for path, text in texts.items()}
         paths = [path.removeprefix(prefix) for path in paths]
-        front, _ = frontmatter(texts['SKILL.md'])
+        skill_header = (folder_skills.read_header(texts, warnings) if folder_skill
+                        else frontmatter(texts['SKILL.md']))
+        front, _ = skill_header
         manifest = {'name': _identity(front.get('name'), 'imported-skill'),
                     'version': str(front.get('version') or '1.0.0'), 'skills': ['SKILL.md']}
+        if folder_skill:
+            icon = next((item for item in folder_skills.ICONS if item in sizes), None)
+            if icon:
+                manifest['avatar'] = icon
     name = _identity(manifest.get('name'), 'imported-package')
     version = manifest.get('version') or '1.0.0'
     if not isinstance(version, (str, int, float)) or len(str(version)) > 64:
         invalid('插件版本格式不正确')
     ns = package_namespace(name, namespace)
-    warnings, blockers = [], []
-    if any(PurePosixPath(path).suffix.lower() in SCRIPT_SUFFIXES for path in paths):
+    avatar = avatar_path(manifest)
+    if avatar and avatar not in paths:
+        warnings.append('清单中的头像文件缺失，目录将使用默认图标。')
+    elif avatar and sizes[prefix + avatar] > MAX_AVATAR_BYTES:
+        warnings.append('头像超过 1 MiB，目录将使用默认图标。')
+    script_count = sum(PurePosixPath(path).suffix.lower() in SCRIPT_SUFFIXES for path in paths)
+    if script_count or (folder_skill and any(path.startswith('scripts/') for path in paths)):
         warnings.append('包中脚本仅保留为源材料，不会安装或执行，也不会获得Shell权限。')
     if manifest.get('hooks') or any(path.startswith('hooks/') for path in paths):
         warnings.append('包中Hook不会在本系统触发。')
@@ -478,10 +514,15 @@ def parse_package(data: bytes, filename: str, namespace: str | None = None) -> d
     if manifest.get('expertType', 'agent') not in ('agent', 'team'):
         invalid('不支持该专家类型', 'PACKAGE_KIND_UNSUPPORTED')
     agent_paths = _paths(manifest.get('agents'), ['agents'] if any(p.startswith('agents/') for p in texts) else [])
-    skill_paths = _paths(manifest.get('skills'), ['skills'] if any(p.startswith('skills/') for p in texts) else [])
+    skill_paths = _paths(manifest.get('skills'), [])
+    # WorkBuddy 先处理显式路径，再补扫约定目录和包根入口，按文件去重。
+    if any(p.startswith('skills/') and p.endswith('/SKILL.md') for p in texts) and 'skills' not in skill_paths:
+        skill_paths.append('skills')
+    if 'SKILL.md' in texts and 'SKILL.md' not in skill_paths:
+        skill_paths.append('SKILL.md')
     skills = []
     for path in _selected(skill_paths, texts, skill=True):
-        front, body = frontmatter(texts[path])
+        front, body = skill_header if skill_header and path == 'SKILL.md' else frontmatter(texts[path])
         original = _identity(front.get('name'), PurePosixPath(path).parent.name or name)
         if not body:
             invalid('Skill正文不能为空')
@@ -494,12 +535,13 @@ def parse_package(data: bytes, filename: str, namespace: str | None = None) -> d
                        'description': localized(front.get('description_zh') or front.get('description'), original)[:2000],
                        'instructions': body, 'base_path': str(PurePosixPath(path).parent).replace('.', '', 1) if path == 'SKILL.md' else str(PurePosixPath(path).parent),
                        'examples': _labels(front.get('examples_zh') or front.get('examples'), 8),
-                       'source_runtime': {key: front[key] for key in ('allowed-tools', 'tools', 'context', 'model', 'hooks', 'user-invocable') if key in front},
+                       'source_runtime': {key: front[key] for key in ('allowed-tools', 'tools', 'context', 'model',
+                                          'hooks', 'user-invocable', 'disable-model-invocation') if key in front},
                        'source_path': path, 'resource_count': sum(p.startswith(str(PurePosixPath(path).parent) + '/') for p in texts)})
     if len(skills) > 20:
         invalid('单个包最多支持20个Skill', 'PACKAGE_TOO_MANY_SKILLS')
     agents = []
-    team = manifest.get('teamInfo') or {}
+    team = manifest.get('teamInfo', {})
     if not isinstance(team, dict):
         invalid('teamInfo需为对象')
     entry = manifest.get('agentName') or team.get('leadAgent')
@@ -539,12 +581,16 @@ def parse_package(data: bytes, filename: str, namespace: str | None = None) -> d
         agents[0]['is_entry'] = True
         entry = agents[0]['source_name']
     if manifest.get('expertType') == 'team':
-        requested = team.get('memberAgents') or []
-        if not isinstance(requested, list) or any(not isinstance(item, str) for item in requested):
-            invalid('团队成员必须是名称数组')
+        requested = team.get('memberAgents', [])
+        if not isinstance(requested, list) or any(not isinstance(item, str) or not item.strip() for item in requested):
+            invalid('团队成员必须是非空角色名称组成的数组')
+        if team.get('leadAgent') is not None and team['leadAgent'] != entry:
+            blockers.append('teamInfo.leadAgent 与 agentName 指向不同的负责人。')
+        if not requested or len(set(requested)) != len(requested) or entry in requested:
+            blockers.append('专家团至少需要一位成员，成员不能重复或包含负责人。')
         if set(requested) - {agent['source_name'] for agent in agents}:
             blockers.append('团队清单引用了不存在的成员角色，当前只能保存禁用定义。')
-        warnings.append('专家团以主理人加受控同步角色委派运行，不提供WorkBuddy常驻邮箱或并行团队进程。')
+        warnings.append('团队默认使用受控同步委派。海工可配置并行任务，不启动 WorkBuddy 常驻进程。')
     if not agents and not skills:
         invalid('实现包不包含可导入的Agent或Skill')
     if not agents and not standalone and manifest.get('expertType') == 'team':
@@ -555,5 +601,7 @@ def parse_package(data: bytes, filename: str, namespace: str | None = None) -> d
                         'agent_name': entry or '', 'file_count': len(paths), 'text_file_count': len(texts),
                         'archive_bytes': len(data), 'expanded_bytes': expanded},
             'manifest': manifest, 'files': texts, 'agents': agents, 'skills': skills,
+            **({'script_count': script_count} if folder_skill else {}),
+            'has_avatar': bool(avatar and avatar in paths and sizes[prefix + avatar] <= MAX_AVATAR_BYTES),
             'warnings': list(dict.fromkeys(warnings)), 'blockers': list(dict.fromkeys(blockers)),
             'supported': not blockers}

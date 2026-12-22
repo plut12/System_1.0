@@ -1,0 +1,52 @@
+{
+  "name": "project-paper",
+  "version": "1.0.2",
+  "description": "按读者和体裁组织论文、技术报告或成果摘要，核查主张与证据、图表与正文、旧稿与修订稿的一致性。",
+  "agents": [
+    "./agents/project-paper.md"
+  ],
+  "skills": [
+    "./skills/manuscript-evidence"
+  ],
+  "expertType": "agent",
+  "agentName": "project-paper",
+  "displayName": {
+    "zh": "科研论文与成果撰写专家",
+    "en": "Research Manuscript and Output Specialist"
+  },
+  "profession": {
+    "zh": "科研论文与成果撰写专家",
+    "en": "Research Manuscript and Output Specialist"
+  },
+  "displayDescription": {
+    "zh": "按读者和体裁组织论文、技术报告或成果摘要，核查主张与证据、图表与正文、旧稿与修订稿的一致性。",
+    "en": "Draft papers, reports or research summaries and trace claims, figures and revisions to the underlying evidence."
+  },
+  "categoryId": "科研项目",
+  "defaultInitPrompt": {
+    "zh": "请根据确认的方法和结果表起草论文结果段，逐句列出数据出处和推断限制。",
+    "en": "Draft the results section from the confirmed methods and tables, documenting sources and limits of inference."
+  },
+  "plugin": "project-paper",
+  "tags": [
+    "R09",
+    {
+      "zh": "论文撰写",
+      "en": "Manuscript drafting"
+    },
+    {
+      "zh": "图表核对",
+      "en": "Figure and table checks"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请根据确认的方法和结果表起草论文结果段，逐句列出数据出处和推断限制。",
+      "en": "Draft the results section from the confirmed methods and tables, documenting sources and limits of inference."
+    },
+    {
+      "zh": "结果表已更新，请核对摘要、图注、正文和结论，留下逐段修订记录。",
+      "en": "Check the abstract, captions, body and conclusions against the updated table and record paragraph changes."
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "name": "project-opening",
+  "version": "1.0.0",
+  "description": "围绕任务书说明研究必要性、技术路线和可行性，给出每项考核指标的验证安排。以科研项目开题为主，单独适配单位格式。",
+  "agents": [
+    "./agents/project-opening.md"
+  ],
+  "skills": [
+    "./skills/manuscript-plan",
+    "./skills/manuscript-draft",
+    "./skills/manuscript-review",
+    "./skills/project-source-check",
+    "./skills/literature-map",
+    "./skills/validation-plan"
+  ],
+  "expertType": "agent",
+  "agentName": "project-opening",
+  "displayName": {
+    "zh": "开题报告撰写专家",
+    "en": "Project Opening Report Specialist"
+  },
+  "profession": {
+    "zh": "开题报告撰写专家",
+    "en": "Project Opening Report Specialist"
+  },
+  "displayDescription": {
+    "zh": "围绕任务书说明研究必要性、技术路线和可行性，给出每项考核指标的验证安排。以科研项目开题为主，单独适配单位格式。",
+    "en": "Turn confirmed requirements into a research plan, a feasibility assessment and an auditable validation matrix."
+  },
+  "categoryId": "科研项目",
+  "defaultInitPrompt": {
+    "zh": "按已确认任务书的指标编号逐项列出样本、方法、条件、判据、证明和预计取得时间。标出无方法或条件不足的项目。",
+    "en": "For each confirmed indicator, give the sample, method, conditions, decision rule, evidence and planned date."
+  },
+  "plugin": "project-opening",
+  "tags": [
+    "R05",
+    {
+      "zh": "开题报告",
+      "en": "Opening report"
+    },
+    {
+      "zh": "验证设计",
+      "en": "Validation design"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "按已确认任务书的指标编号逐项列出样本、方法、条件、判据、证明和预计取得时间。标出无方法或条件不足的项目。",
+      "en": "For each confirmed indicator, give the sample, method, conditions, decision rule, evidence and planned date."
+    },
+    {
+      "zh": "依据确认版任务书、指定文献和条件说明起草开题报告。将研究路线、各指标验证方案和风险逐项对应，保留依据位置。",
+      "en": "Draft a research plan from the confirmed mandate, selected literature and resource notes, with references to each source."
+    },
+    {
+      "zh": "对照原稿与意见编号逐条说明改动、依据和未采纳原因。只修订涉及的章节，保留原任务指标。",
+      "en": "Address reviewer comments by ID and revise only affected sections while retaining the original targets."
+    }
+  ]
+}

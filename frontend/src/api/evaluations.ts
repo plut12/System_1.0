@@ -61,3 +61,4 @@ export const evaluationEvents = (id: string, after = 0) => api<{ items: EvalEven
 export const reviewEvaluationTrial = (id: string, body: unknown) => api<EvalTrial>(`${base}/trials/${id}/reviews`, { method: 'POST', body: JSON.stringify(body) })
 // 读取包含运行、题目和复核证据的完整报告，供下载。
 export const evaluationReport = (id: string) => api<Record<string, unknown>>(`${base}/runs/${id}/report`)
+

@@ -1,0 +1,165 @@
+{
+  "name": "project-closeout-team",
+  "version": "1.0.2",
+  "description": "对照任务书、有效变更和成果证明整理结题总结与验收目录，按指标列明缺件、版本冲突和复审意见。",
+  "expertType": "team",
+  "agentName": "project-closeout-team-lead",
+  "teamInfo": {
+    "leadAgent": "project-closeout-team-lead",
+    "memberAgents": [
+      "project-mandate",
+      "project-analysis",
+      "project-paper",
+      "project-summary",
+      "project-archive",
+      "project-evidence-audit"
+    ]
+  },
+  "members": [
+    {
+      "id": "project-closeout-team-lead",
+      "name": {
+        "zh": "结题与验收负责人",
+        "en": "Closeout Lead"
+      },
+      "profession": {
+        "zh": "结题与验收协调负责人",
+        "en": "Closeout and Records Coordinator"
+      },
+      "role": "lead"
+    },
+    {
+      "id": "project-mandate",
+      "name": {
+        "zh": "任务书撰写专家",
+        "en": "Project Mandate"
+      },
+      "profession": {
+        "zh": "任务书撰写专家",
+        "en": "Project Mandate"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-analysis",
+      "name": {
+        "zh": "实验设计与数据分析专家",
+        "en": "Study Design and Data Analysis"
+      },
+      "profession": {
+        "zh": "实验设计与数据分析专家",
+        "en": "Study Design and Data Analysis"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-paper",
+      "name": {
+        "zh": "科研论文与成果撰写专家",
+        "en": "Research Publications"
+      },
+      "profession": {
+        "zh": "科研论文与成果撰写专家",
+        "en": "Research Publications"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-summary",
+      "name": {
+        "zh": "总结报告撰写专家",
+        "en": "Final Reporting"
+      },
+      "profession": {
+        "zh": "总结报告撰写专家",
+        "en": "Final Reporting"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-archive",
+      "name": {
+        "zh": "结题验收与归档专家",
+        "en": "Records and Acceptance"
+      },
+      "profession": {
+        "zh": "结题验收与归档专家",
+        "en": "Records and Acceptance"
+      },
+      "role": "member"
+    },
+    {
+      "id": "project-evidence-audit",
+      "name": {
+        "zh": "证据审校与一致性检查专家",
+        "en": "Evidence and Consistency Review"
+      },
+      "profession": {
+        "zh": "证据审校与一致性检查专家",
+        "en": "Evidence and Consistency Review"
+      },
+      "role": "member"
+    }
+  ],
+  "displayName": {
+    "zh": "结题与验收团",
+    "en": "Project Closeout and Acceptance Team"
+  },
+  "profession": {
+    "zh": "结题与验收团",
+    "en": "Project Closeout and Acceptance Team"
+  },
+  "displayDescription": {
+    "zh": "对照任务书、有效变更和成果证明整理结题总结与验收目录，按指标列明缺件、版本冲突和复审意见。",
+    "en": "Reconcile final results with effective commitments and prepare a records checklist for human review."
+  },
+  "categoryId": "科研协作",
+  "tags": [
+    "T03",
+    {
+      "zh": "结题总结",
+      "en": "Final review"
+    },
+    {
+      "zh": "验收目录",
+      "en": "Records"
+    },
+    {
+      "zh": "补证复查",
+      "en": "Evidence follow-up"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "对照任务书、批准的变更、核定结果和成果目录，逐项编制结题对账与验收材料清单。",
+      "en": "Reconcile approved commitments, audited results and deliverables for closeout."
+    },
+    {
+      "zh": "只保留可追溯的成果，列出缺签章、版本冲突和证明失效影响的结论。",
+      "en": "Flag unsupported claims, missing signatures and conflicting evidence versions."
+    },
+    {
+      "zh": "沿用上次问题号核对补交证明，说明哪些结论可以修订、哪些仍需人工确认。",
+      "en": "Recheck supplemental evidence against earlier issue IDs and flag outstanding decisions."
+    }
+  ],
+  "defaultInitPrompt": {
+    "zh": "对照任务书、批准的变更、核定结果和成果目录，逐项编制结题对账与验收材料清单。",
+    "en": "Reconcile approved commitments, audited results and deliverables for closeout."
+  },
+  "agents": [
+    "./agents/project-closeout-team-lead.md",
+    "./agents/project-mandate.md",
+    "./agents/project-analysis.md",
+    "./agents/project-paper.md",
+    "./agents/project-summary.md",
+    "./agents/project-archive.md",
+    "./agents/project-evidence-audit.md"
+  ],
+  "skills": [
+    "./skills/closeout-review"
+  ],
+  "haigong": {
+    "teamExecution": "parallel"
+  }
+}

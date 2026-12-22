@@ -55,7 +55,9 @@ class TaskRun(Identity, Base):
 
 class TaskJob(Identity, Base):
     __tablename__ = 'task_jobs'
+    execution_class: Mapped[str] = mapped_column(Text, default='standard', server_default='standard')
     __table_args__ = (task_fk(), UniqueConstraint('org_id', 'run_id', name='uq_task_job_run'),
+        CheckConstraint("execution_class in ('standard','code_v3')", name='ck_task_job_class'),
         CheckConstraint("status in ('queued','running','waiting','succeeded','failed','cancelled')", name='ck_task_job_status'),
         CheckConstraint('attempts >= 0', name='ck_task_job_attempts'),
         Index('ix_task_jobs_owner', 'org_id', 'owner_id', 'run_id'),
@@ -69,6 +71,30 @@ class TaskJob(Identity, Base):
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease_token: Mapped[UUID | None] = mapped_column()
+
+
+class CodePolicy(Base):
+    """Provisioned by the deployment owner, never by task creation or bootstrap."""
+    __tablename__ = 'task_code_policies'
+    __table_args__ = (ForeignKeyConstraint(['org_id', 'model_config_id'], ['model_configs.org_id', 'model_configs.id']),)
+    org_id: Mapped[UUID] = mapped_column(primary_key=True)
+    model_config_id: Mapped[UUID] = mapped_column()
+    enabled: Mapped[bool] = mapped_column(default=False, server_default='false')
+    revision: Mapped[int] = mapped_column(BigInteger, default=1, server_default='1')
+
+
+class CodeScript(Identity, Base):
+    __tablename__ = 'task_code_scripts'
+    __table_args__ = (
+        ForeignKeyConstraint(['org_id', 'owner_id', 'run_id'], ['task_runs.org_id', 'task_runs.owner_id', 'task_runs.id'],
+                             ondelete='CASCADE'),
+        UniqueConstraint('org_id', 'run_id', 'version', name='uq_code_script_version'))
+    org_id: Mapped[UUID] = mapped_column()
+    owner_id: Mapped[UUID] = mapped_column()
+    run_id: Mapped[UUID] = mapped_column()
+    version: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(Text)
+    ciphertext: Mapped[str] = mapped_column(Text)
 
 
 class TaskAction(Identity, Base):
@@ -111,6 +137,31 @@ class TaskSandboxAttempt(Identity, Base):
     manifest: Mapped[dict] = mapped_column(JSONB)
     result: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SandboxWork(Identity, Base):
+    """Durable close, ACK and object cleanup intents survive a deleted run."""
+    __tablename__ = 'task_sandbox_work'
+    __table_args__ = (
+        Index('ix_sandbox_work_due', 'due_at', 'id', postgresql_where=text("kind <> 'done'")),
+        Index('ix_sandbox_work_run', 'org_id', 'owner_id', 'run_id'),
+        CheckConstraint("kind in ('watch','stop','ack','sweep','done')", name='ck_sandbox_work_kind'),
+        CheckConstraint("upload in ('none','uploading','verified','uncertain','published','cleaned')",
+                        name='ck_sandbox_upload'),
+    )
+    org_id: Mapped[UUID] = mapped_column()
+    owner_id: Mapped[UUID] = mapped_column()
+    run_id: Mapped[UUID] = mapped_column()
+    action_id: Mapped[UUID] = mapped_column()
+    manifest: Mapped[dict] = mapped_column(JSONB)
+    kind: Mapped[str] = mapped_column(Text, server_default='watch')
+    seq: Mapped[int] = mapped_column(Integer, server_default='0')
+    upload: Mapped[str] = mapped_column(Text, server_default='none')
+    receipt: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    closure: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    retries: Mapped[int] = mapped_column(Integer, server_default='0')
+    last_error: Mapped[str | None] = mapped_column(Text)
 
 
 class TaskMemberRun(Identity, Base):

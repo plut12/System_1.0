@@ -12,6 +12,7 @@ from typing import Annotated
 from app.core.db import SessionFactory
 from app.integrations.models import ModelCallError
 from app.models.tasks import TaskMemberRun
+from app.modules.agents import team_response
 from app.modules.agents.loop_contracts import Strict
 from app.services import definition_catalog, expert_releases
 
@@ -97,11 +98,12 @@ def coordinator_result(result: dict) -> dict:
     if 'members' not in result:
         return result
     members = []
+    limit = team_response.COORDINATOR_CHARS
     for row in result['members']:
         output = row['output'] or ''
         members.append({key: row[key] for key in (
             'id', 'step_key', 'member_key', 'after', 'required', 'status', 'error_code'
-        )} | {'output': output[:1600], 'excerpt_only': len(output) > 1600})
+        )} | {'output': output[:limit], 'excerpt_only': len(output) > limit})
     return {'members': members, 'execution_mode': result['execution_mode']}
 
 
@@ -117,7 +119,7 @@ def summaries(db, run) -> list[dict]:
     return [public(row) for row in _rows(db, run)]
 
 
-def _change(db, run, row, status, code=None) -> None:
+def _change(db, run, row, status, code=None, *, message=None) -> None:
     from app.services.task_runs import event
     if status == 'running':
         row.started_at = datetime.now(UTC)
@@ -125,8 +127,8 @@ def _change(db, run, row, status, code=None) -> None:
     row.status, row.error_code = status, code
     row.finished_at = None if status in {'queued', 'running'} else datetime.now(UTC)
     event(db, run, 'team_member_changed', {'member': public(row),
-        'message': f'{row.member_name} · ' + {'queued': '排队', 'running': '正在执行', 'completed': '已完成',
-            'failed': '失败', 'blocked': '依赖未完成', 'cancelled': '已取消'}[status]})
+        'message': f'{row.member_name} · ' + (message or {'queued': '排队', 'running': '正在执行', 'completed': '已完成',
+            'failed': '失败', 'blocked': '依赖未完成', 'cancelled': '已取消'}[status])})
 
 
 def stop(db, run, status, code, *, action_id=None) -> None:
@@ -205,7 +207,8 @@ def _authorize_member(job, action_id, item):
         _check_member(db, run, item['role'])
 
 
-def _finish(job, action_id, item, result=None, code=None):
+def _finish(job, action_id, item, result=None, code=None, *, limit=None) -> bool:
+    """在原有成员尝试额度内处理超长短评。只有完整合规的结果才能进入依赖。"""
     from app.modules.agents.document_workspace import operation
     from app.services.task_runs import _record_model_metrics
     with SessionFactory.begin() as db:
@@ -215,21 +218,42 @@ def _finish(job, action_id, item, result=None, code=None):
             raise ModelCallError('TASK_ACTION_CHANGED', '团队成员任务已改变')
         if result is not None:
             _check_member(db, run, item['role'])
-            row.output = result['content']
-            _record_model_metrics(db, run, result.get('model_metrics'), 'delegation', f'member:{row.id}:{row.attempts}')
+            size = len(result['content'])
+            too_long = limit is not None and size > limit
+            metrics = result.get('model_metrics')
+            if too_long:
+                metrics = {**(metrics or {}), 'outcome': 'failed', 'received_characters': size}
+            _record_model_metrics(db, run, metrics, 'delegation', f'member:{row.id}:{row.attempts}')
+            if too_long:
+                if row.attempts < MAX_ATTEMPTS:
+                    _change(db, run, row, 'running', message=f'短评超过 {limit} 字，重新核对原材料')
+                    return True
+                code = 'TASK_OUTPUT_TOO_LARGE'
+            else:
+                row.output = result['content']
         _change(db, run, row, 'failed' if code else 'completed', code)
+        return False
 
 
 async def execute(job, snapshot, action):
     from app.modules.agents.loop_model import text_call
     from app.modules.workbuddy.runtime import child_instructions
 
+    limit = team_response.member_limit(snapshot.get('request', {}))
+
     async def member(item):
         try:
-            await asyncio.to_thread(_authorize_member, job, action['id'], item)
-            result = await text_call(snapshot, child_instructions(item['role']), item['task'], item['context'],
-                                     output_tokens=MAX_OUTPUT_TOKENS, max_characters=MAX_OUTPUT_CHARACTERS)
-            await asyncio.to_thread(_finish, job, action['id'], item, result)
+            base = child_instructions(item['role'])
+            previous_size = None
+            while True:
+                await asyncio.to_thread(_authorize_member, job, action['id'], item)
+                instruction = (team_response.comment_instruction(base, limit, previous_size=previous_size)
+                               if limit is not None else base)
+                result = await text_call(snapshot, instruction, item['task'], item['context'],
+                                         output_tokens=MAX_OUTPUT_TOKENS, max_characters=MAX_OUTPUT_CHARACTERS)
+                if not await asyncio.to_thread(_finish, job, action['id'], item, result, limit=limit):
+                    break
+                previous_size = len(result['content'])
         except ModelCallError as error:
             await asyncio.to_thread(_finish, job, action['id'], item, code=error.code)
 

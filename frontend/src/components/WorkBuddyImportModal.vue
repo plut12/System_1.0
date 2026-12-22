@@ -88,6 +88,9 @@ onUnmounted(() => { epoch++; controller?.abort() })
       <section v-if="preview" class="package-preview" aria-label="实现包预览">
         <header><div><strong>{{ preview.package.name }}</strong><NTag size="small">v{{ preview.package.version }}</NTag></div><span>{{ preview.package.kind === 'team' ? '专家团' : preview.agents.length ? '专家' : 'Skill' }} · {{ preview.package.file_count }} 个文件</span></header>
         <dl><dt>导入标识</dt><dd>{{ preview.package.namespace }}</dd><dt>内容 SHA-256</dt><dd class="package-hash">{{ preview.package.sha256 }}</dd></dl>
+        <p v-if="preview.local_directory" class="package-import-note">本机编辑目录 · {{ preview.local_directory }}。首次导入后自动生成，已有本地文件不会被覆盖。</p>
+        <p v-else-if="preview.local_directory === '' && !target" class="package-import-note">本组织尚未配置 ZIP 本地目录，原包仍保存在数据库中。</p>
+        <p v-else-if="target && preview.local_directory === ''" class="package-import-note">本地草稿会保留。导入修订后可在“本地文件”中生成独立副本。</p>
         <p v-if="preview.update_target" class="package-import-note">目标 {{ preview.update_target.key }} · 源包 v{{ preview.update_target.previous_source_version }} → v{{ preview.package.version }} · 新增 {{ preview.update_target.added_text_files }} 个文本资源、修改 {{ preview.update_target.changed_text_files }} 个、移除 {{ preview.update_target.removed_text_files }} 个。保存后可在版本页发布。</p>
         <NAlert v-if="sourceConflict" title="已有同源技能" type="info">现有源包 v{{ preview.source_match?.source_version }}。
           <NButton v-if="preview.source_match?.upgrade_available" size="small" @click="inspectUpgrade">预览原技能升级</NButton>

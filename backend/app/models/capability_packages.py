@@ -1,7 +1,8 @@
 """定义组织导入的能力包记录，用于保存原始归档及其来源信息。"""
-from uuid import UUID
+from datetime import datetime
+from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, LargeBinary, Text, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, LargeBinary, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -37,3 +38,31 @@ class CapabilityPackage(Identity, Base):
     blockers: Mapped[list] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     archive_data: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
     created_by: Mapped[UUID] = mapped_column()
+
+
+class ImportedExpertFolder(Identity, Base):
+    """One stable local editor binding and one durable pending write per entry agent."""
+    __tablename__ = 'imported_expert_folders'
+    __table_args__ = (
+        UniqueConstraint('org_id', 'agent_id'),
+        UniqueConstraint('org_id', 'folder_key'),
+        ForeignKeyConstraint(['org_id', 'agent_id'], ['agents.org_id', 'agents.id'], ondelete='CASCADE'),
+        ForeignKeyConstraint(['org_id', 'original_package_id'], ['capability_packages.org_id', 'capability_packages.id']),
+        ForeignKeyConstraint(['org_id', 'base_package_id'], ['capability_packages.org_id', 'capability_packages.id']),
+        CheckConstraint("folder_key ~ '^[a-z][a-z0-9_-]{1,63}$'"),
+        CheckConstraint("state in ('queued','ready','failed','conflict')"),
+        Index('ix_imported_folder_queue', 'org_id', 'state', 'created_at'),
+    )
+    org_id: Mapped[UUID]
+    agent_id: Mapped[UUID]
+    folder_key: Mapped[str] = mapped_column(Text)
+    original_package_id: Mapped[UUID]
+    base_package_id: Mapped[UUID]
+    job_id: Mapped[UUID] = mapped_column(default=uuid4)
+    state: Mapped[str] = mapped_column(Text, default='queued')
+    error: Mapped[str] = mapped_column(Text, default='')
+    tree_digest: Mapped[str] = mapped_column(Text)
+    initial_definition: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    baseline: Mapped[dict] = mapped_column(JSONB, deferred=True)
+    last_publish: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text('now()'), onupdate=text('now()'))

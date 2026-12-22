@@ -1,0 +1,6 @@
+*
+!compute-requirements.txt
+!wheels
+!wheels/*.whl
+!wheels/compute.lock
+!wheels/README.md

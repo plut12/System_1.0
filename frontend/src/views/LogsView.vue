@@ -10,6 +10,7 @@ const detail = ref<any>(null), detailOpen = ref(false), toast = useMessage()
 const tabs: { value: Kind; label: string }[] = [{ value: 'audit', label: '操作审计' }, { value: 'login', label: '登录记录' }, { value: 'request', label: '接口请求' }]
 const actions: Record<string, string> = {
   'prompt.enhance': '增强提示词',
+  'integration.model_reapproved': '重新核准连接器模型',
   'task.create': '创建规划任务', 'task.respond': '补充或确认任务', 'task.cancel': '停止规划任务', 'task.retry': '重试规划任务',
   'conversation.create': '新建会话', 'conversation.rename': '重命名会话', 'conversation.archive': '归档会话',
   'message.save': '保存输入', 'file.upload': '上传文件', 'file.download': '下载文件', 'file.delete': '删除文件',

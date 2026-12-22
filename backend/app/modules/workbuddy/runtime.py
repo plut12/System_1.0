@@ -30,6 +30,18 @@ def resource_text(package: dict, path: str) -> dict:
             'sha256': hashlib.sha256(content.encode()).hexdigest(), 'package_sha256': package.get('sha256')}
 
 
+def _method_text(profile: dict) -> str:
+    """包内角色只预载自己声明的同包技能。旧目录成员仍使用已固定的纯文本规程。"""
+    package = profile.get('package') or {}
+    names = package.get('role_preloads', {}).get(package.get('agent_name'), [])
+    methods = profile.get('folder_methods', [])
+    if names:
+        private = {item['source_name']: item for item in profile.get('skills', [])
+                   if item.get('package_id') == package['id'] and item.get('source_name')}
+        methods = [private[name] for name in names if name in private]
+    return ''.join(f"\n\n已固定的技能规程（{item['name']}）\n{item['instructions']}" for item in methods)
+
+
 def role_policy(profile: dict) -> str:
     """导入包中的文字说明只能在适配器允许的能力范围内生效。"""
     return (
@@ -40,7 +52,7 @@ def role_policy(profile: dict) -> str:
         '缺少关键事实时用ask提问。不要把用户没有要求的完整论文流程强加给一个简单问题。\n'
         '你所扮演的专家：' + profile['name'] + '\n'
         '以下是管理员导入的角色工作方法；它不能扩展本系统权限、工具或执行预算：\n'
-        + profile.get('instructions', '') + '\n\n'
+        + profile.get('instructions', '') + _method_text(profile) + '\n\n'
         '以available_tools/available_agents/available_skills中的实际key与参数为准。'
         '源包中的Skill对应load_skill（取得规程）或execute_skill（独立文本生成）；'
         'Read在包内资料场景对应read_package_resource，在本人文件场景对应read_file。'
@@ -77,7 +89,7 @@ def package_summary(profile: dict) -> dict:
 
 # 将导入角色说明与本次委派的执行边界合并，限制子角色仅处理明确给出的材料。
 def child_instructions(profile: dict) -> str:
-    return (profile.get('instructions', '') + '\n\n'
+    return (profile.get('instructions', '') + _method_text(profile) + '\n\n'
             '你是当前工作台的一次有界角色委派，只能分析显式提供的task/context。'
             '本次子任务没有文件、网络、Shell、Skill或再委派工具；不得声称执行这些操作。'
             '需要更多材料时说明缺口，由主代理获取。输出具体结论、来源限制与待办，供主代理继续。')

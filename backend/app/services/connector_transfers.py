@@ -2,21 +2,22 @@
 import hashlib
 import logging
 import mimetypes
+import re
 from datetime import timedelta
 from pathlib import PurePosixPath
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import SessionFactory, set_memory_scope
 from app.core.errors import fail
 from app.integrations.storage import object_storage
-from app.models.connectors import ConnectorJob, ConnectorNode
+from app.models.connectors import ConnectorBinding, ConnectorJob, ConnectorNode
 from app.models.agents import AgentRun
 from app.models.entities import FileAsset
-from app.models.tasks import TaskRun
+from app.models.tasks import TaskAction, TaskRun
 from app.models.workspaces import ProjectWorkspace, WorkspaceEntry
 from app.services import project_workspaces as ws, workspace_connectors as connector
 from app.services.workspace_imports import verify_upload
@@ -56,21 +57,36 @@ def output_target(db, binding, entry, asset):
     return entry.relative_path, baseline
 
 
-def queue_artifact(db, space, entry, asset):
+def sandbox_target(db, workspace_id):
+    if not workspace_id:
+        return None
+    binding = db.scalar(select(ConnectorBinding).where(ConnectorBinding.project_workspace_id == workspace_id,
+        ConnectorBinding.status == 'connected').execution_options(populate_existing=True))
+    return {'id': str(binding.id), 'name': binding.device_name, 'create_only': binding.create_only} if binding else None
+
+
+def queue_artifact(db, space, entry, asset, *, sandbox_delivery=None):
+    mode = sandbox_delivery['mode'] if sandbox_delivery is not None else 'standard'
+    if mode == 'server_only':
+        return
     b = connector.binding_for(db, space)
+    if sandbox_delivery is not None and (mode != 'create_only' or not b or b.status != 'connected'
+                                         or str(b.id) != sandbox_delivery['binding_id']):
+        fail(409, 'SANDBOX_DELIVERY_CHANGED', '已批准的设备绑定已变化')
     if not b or b.status != 'connected':
         return
     key = f'write:{entry.id}'
     if db.scalar(select(ConnectorJob.id).where(ConnectorJob.binding_id == b.id, ConnectorJob.operation_key == key)):
         return
-    target, baseline = output_target(db, b, entry, asset)
+    target, baseline = (entry.relative_path, None) if mode == 'create_only' else output_target(db, b, entry, asset)
     checksum = asset.sha256
     if not checksum:
         from app.modules.agents.task_files import read_verified_object
         _, checksum = read_verified_object(asset.bucket, asset.object_key, asset.size_bytes, None)
         asset.sha256 = checksum
     job = ConnectorJob(**connector.ownership(b), kind='write', operation_key=key, entry_id=entry.id, file_id=asset.id,
-                      relative_path=target, sha256=checksum, size_bytes=asset.size_bytes, base_sha256=baseline)
+                      relative_path=target, sha256=checksum, size_bytes=asset.size_bytes, base_sha256=baseline,
+                      delivery_mode=mode, error_code='CONNECTOR_UPGRADE_REQUIRED' if mode == 'create_only' and not b.create_only else None)
     db.add(job)
 
 
@@ -84,23 +100,36 @@ def writable_file(db, b, job):
     return None
 
 
-def poll(db, b):
+def poll(db, b, *, create_only=False):
     b.last_seen_at = connector.now()
+    if b.create_only != create_only:
+        b.create_only = create_only
+        pending = update(ConnectorJob).where(ConnectorJob.binding_id == b.id, ConnectorJob.kind == 'write',
+            ConnectorJob.delivery_mode == 'create_only', ConnectorJob.status == 'pending')
+        if create_only:
+            db.execute(pending.where(ConnectorJob.error_code == 'CONNECTOR_UPGRADE_REQUIRED').values(error_code=None))
+        else:
+            db.execute(pending.values(error_code='CONNECTOR_UPGRADE_REQUIRED'))
     visible = connector.write_jobs(b).with_only_columns(ConnectorJob.id)
     reads = select(ConnectorJob.id).join(ConnectorNode, ConnectorNode.id == ConnectorJob.node_id).where(
         ConnectorJob.binding_id == b.id, ConnectorJob.kind == 'read', ConnectorNode.present,
         ConnectorNode.sha256 == ConnectorJob.sha256)
-    jobs = db.scalars(select(ConnectorJob).where(ConnectorJob.binding_id == b.id, ConnectorJob.status == 'pending',
-        ConnectorJob.id.in_(visible.union_all(reads))).order_by(ConnectorJob.updated_at, ConnectorJob.created_at, ConnectorJob.id).limit(24))
-    return {'jobs': [{k: getattr(j, k) for k in ('id','kind','relative_path','size_bytes','sha256','base_sha256')} for j in jobs],
+    query = select(ConnectorJob).where(ConnectorJob.binding_id == b.id, ConnectorJob.status == 'pending',
+        ConnectorJob.id.in_(visible.union_all(reads)))
+    if not create_only:
+        query = query.where(ConnectorJob.delivery_mode == 'standard')
+    jobs = db.scalars(query.order_by(ConnectorJob.updated_at, ConnectorJob.created_at, ConnectorJob.id).limit(24))
+    return {'jobs': [{k: getattr(j, k) for k in ('id','kind','relative_path','size_bytes','sha256','base_sha256','delivery_mode')} for j in jobs],
             **connector.options()}
 
 
-def get_job(db, b, ident, kind=None):
+def get_job(db, b, ident, kind=None, *, create_only=False):
     job = db.scalar(select(ConnectorJob).where(ConnectorJob.id == ident, ConnectorJob.binding_id == b.id,
         ConnectorJob.org_id == b.org_id, ConnectorJob.owner_id == b.owner_id))
     if not job or (kind and job.kind != kind):
         fail(404, 'CONNECTOR_JOB_MISSING', '同步任务不存在')
+    if job.delivery_mode == 'create_only' and not (create_only and b.create_only):
+        fail(409, 'CONNECTOR_UPGRADE_REQUIRED', '设备未同步，请升级连接器')
     return job
 
 
@@ -221,7 +250,8 @@ def read_output(db, b, job):
 
 
 def write_data(job):
-    return {k: getattr(job, k) for k in ('id','entry_id','file_id','relative_path','actual_path','status','error_code','updated_at')}
+    return {k: getattr(job, k) for k in ('id','entry_id','file_id','relative_path','actual_path','status','error_code',
+                                         'updated_at','delivery_mode','size_bytes','sha256')}
 
 
 def list_writes(db, space, page, page_size):
@@ -235,9 +265,62 @@ def list_writes(db, space, page, page_size):
     return {'items': [write_data(j) for j in rows], 'total':total, 'page':page, 'page_size':page_size}
 
 
+def can_retry_delivery(db, delivery):
+    if (not delivery or delivery.kind != 'write' or delivery.delivery_mode != 'create_only'
+            or delivery.status != 'failed' or delivery.error_code != 'DELIVERY_PREPARE_FAILED'
+            or delivery.actual_path is not None or delivery.base_sha256 is not None):
+        return False
+    if not {'chat:use', 'files:read', 'files:write'}.issubset(
+            connector.effective_permissions(db, delivery.org_id, delivery.owner_id)):
+        return False
+    action = db.get(TaskAction, delivery.file_id)
+    if (not action or action.name != 'csv_statistics' or action.status != 'completed'
+            or action.arguments.get('delivery_mode') != 'create_only'
+            or action.arguments.get('_device_binding') != str(delivery.binding_id)
+            or action.result.get('file', {}).get('sha256') != delivery.sha256):
+        return False
+    binding = db.scalar(select(ConnectorBinding).join(ProjectWorkspace,
+        ProjectWorkspace.id == ConnectorBinding.project_workspace_id).where(
+        ConnectorBinding.id == delivery.binding_id, ConnectorBinding.project_workspace_id == delivery.project_workspace_id,
+        ConnectorBinding.org_id == delivery.org_id, ConnectorBinding.owner_id == delivery.owner_id,
+        ConnectorBinding.status == 'connected', ConnectorBinding.create_only, ProjectWorkspace.archived_at.is_(None)))
+    return binding is not None and writable_file(db, binding, delivery) is not None
+
+
+def retry_delivery(db, run, job_id, expected_sha256):
+    workspace_id = (run.request.get('workspace') or {}).get('project_workspace_id')
+    if run.status != 'completed' or not workspace_id or run.request.get('_selection', {}).get('action') != 'csv_statistics':
+        fail(409, 'CONNECTOR_RETRY_UNAVAILABLE', '只能重试已发布统计文件的设备交付')
+    space = ws.lock_space(db, run.org_id, run.owner_id, UUID(str(workspace_id)), active=True)
+    delivery = db.scalar(select(ConnectorJob).join(WorkspaceEntry, WorkspaceEntry.id == ConnectorJob.entry_id)
+        .join(TaskAction, TaskAction.id == ConnectorJob.file_id).where(
+        ConnectorJob.id == job_id, ConnectorJob.project_workspace_id == space.id, ConnectorJob.org_id == run.org_id,
+        ConnectorJob.owner_id == run.owner_id, WorkspaceEntry.source_message_id == run.id,
+        WorkspaceEntry.source_conversation_id == run.conversation_id, TaskAction.run_id == run.id,
+        TaskAction.name == 'csv_statistics', TaskAction.status == 'completed',
+        WorkspaceEntry.file_id == ConnectorJob.file_id).with_for_update(of=ConnectorJob))
+    if not delivery or str(delivery.file_id) not in run.state.get('final_file_ids', []):
+        fail(404, 'CONNECTOR_JOB_MISSING', '此任务没有相应的正式设备交付')
+    # Serialize a concurrent deletion or version change with the last visibility check.
+    db.scalar(select(FileAsset).where(FileAsset.id == delivery.file_id).with_for_update(read=True)
+              .execution_options(populate_existing=True))
+    if expected_sha256 != delivery.sha256 or not can_retry_delivery(db, delivery):
+        fail(409, 'CONNECTOR_RETRY_UNAVAILABLE', '当前设备、文件版本或写入状态不允许重试')
+    delivery.status, delivery.error_code, delivery.updated_at = 'pending', None, connector.now()
+    db.flush()
+
+
 def confirm_write(db, b, job, body):
+    if job.delivery_mode == 'create_only' and (body.job_id != job.id or body.size_bytes != job.size_bytes):
+        fail(409, 'CONNECTOR_RECEIPT_CHANGED', '设备回执未匹配原作业及字节数')
     actual_key = connector.canonical_path(body.relative_path)
     intended = PurePosixPath(job.relative_path)
+    if job.delivery_mode == 'create_only' and body.status == 'conflict':
+        actual = PurePosixPath(body.relative_path)
+        tag = re.search(r'（海工冲突 ' + str(job.id)[:8] + r'(?:-(?:[2-9]|[1-9][0-9]{1,2}))?）$', actual.stem)
+        if (not tag or actual.suffix != intended.suffix
+                or actual.stem[:tag.start()] != intended.stem[:max(1, 240 - len(intended.suffix) - len(tag[0]))]):
+            fail(409, 'CONNECTOR_RECEIPT_CHANGED', '独立副本路径未匹配当前作业')
     same_name = actual_key == ws.key(job.relative_path)
     if (body.sha256 != job.sha256 or PurePosixPath(body.relative_path).parent != intended.parent
             or same_name != (body.status == 'synced')):
@@ -255,6 +338,8 @@ def confirm_write(db, b, job, body):
 
 
 def failed(db, b, job, code):
+    if code in {'DELIVERY_UNCERTAIN', 'DELIVERY_PREPARE_FAILED'} and job.delivery_mode != 'create_only':
+        fail(409, 'CONNECTOR_DELIVERY_MODE', '该失败回执不适用于当前作业')
     if job.status == 'pending':
         job.error_code = code
         if code != 'LOCAL_IO':

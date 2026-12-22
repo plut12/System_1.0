@@ -1,0 +1,65 @@
+{
+  "name": "project-budget-indicators",
+  "version": "1.0.0",
+  "description": "Reconcile research budgets by stage and connect expenditures to measurable project deliverables.",
+  "author": {
+    "name": "Haigong Workspace",
+    "email": "experts@haigong.invalid"
+  },
+  "expertType": "agent",
+  "agents": [
+    "./agents/project-budget-indicators.md"
+  ],
+  "agentName": "project-budget-indicators",
+  "skills": [
+    "./skills/budget-reconciliation",
+    "./skills/performance-indicators"
+  ],
+  "displayName": {
+    "zh": "项目经费与绩效指标专家",
+    "en": "Project Budget and Performance Specialist"
+  },
+  "profession": {
+    "zh": "项目经费与绩效指标专家",
+    "en": "Project Budget and Performance Specialist"
+  },
+  "displayDescription": {
+    "zh": "核对科研经费制度、原始报价和批准值，逐项复算同阶段金额，并交付关联任务、测量条件和证明的验收指标卡。",
+    "en": "Reconcile research budgets by stage and connect expenditures to measurable project deliverables."
+  },
+  "categoryId": "10-ProjectQuality",
+  "defaultInitPrompt": {
+    "zh": "请按同一阶段核算这份预算，区分元和万元，给出分项、合计、差额及每项的来源。",
+    "en": "Reconcile the budget in consistent units with source-linked components and totals."
+  },
+  "plugin": "project-budget-indicators",
+  "tags": [
+    {
+      "zh": "科研经费",
+      "en": "Research budgeting"
+    },
+    {
+      "zh": "预算复算",
+      "en": "Budget reconciliation"
+    },
+    {
+      "zh": "绩效验收",
+      "en": "Performance acceptance"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "zh": "请按同一阶段核算这份预算，区分元和万元，给出分项、合计、差额及每项的来源。",
+      "en": "Reconcile the budget in consistent units with source-linked components and totals."
+    },
+    {
+      "zh": "请把任务指标改成可验收卡片，给出口径、阈值、时间、测试条件和证明材料。",
+      "en": "Prepare acceptance cards with measurable thresholds and evidence requirements."
+    },
+    {
+      "zh": "请按任务逐项编制验收指标，保留判据、测量条件、分母、责任岗位和验收证明。",
+      "en": "Prepare task-linked acceptance indicators with criteria, measurement conditions, denominators, responsibilities, and evidence."
+    }
+  ],
+  "avatar": "avatars/project-budget-indicators.png"
+}
