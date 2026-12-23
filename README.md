@@ -37,6 +37,8 @@ Set-Location .\System_1.0
 
 使用本仓库的新克隆更新代码时，请先运行 `python run.py stop`，备份本地配置和数据，随后执行 `git pull --ff-only` 和 `python run.py start --background --install`。用 `python run.py status` 检查服务状态。回退版本时，请配套恢复升级前的备份。
 
+公开仓库的提交历史已重新整理。持有旧工作副本的维护者请重新克隆，只迁移经过检查的本地修改，避免合并旧历史。
+
 ## 首次配置与启动
 
 在 Windows 上准备 Python 3.12（含 venv）、Node.js 22 或以上（含 npm），并启动使用 Linux 容器的 Docker Desktop。以下命令面向**全新部署**，均在仓库根目录执行。
