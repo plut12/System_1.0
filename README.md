@@ -31,11 +31,11 @@ Linux 生产部署模板位于 [deploy/sandbox](deploy/sandbox/README.md)。首�
 在存放项目的父目录执行以下命令。
 
 ```powershell
-git clone --branch codex/migration-20261222 https://github.com/plut12/System_1.0.git System_1.0-migration
-Set-Location .\System_1.0-migration
+git clone --branch main https://github.com/plut12/System_1.0.git System_1.0
+Set-Location .\System_1.0
 ```
 
-此分支保留迁移时的源码快照。使用独立目录和配置运行，升级前请备份数据。
+使用本仓库的新克隆更新代码时，请先运行 `python run.py stop`，备份本地配置和数据，随后执行 `git pull --ff-only` 和 `python run.py start --background --install`。用 `python run.py status` 检查服务状态。回退版本时，请配套恢复升级前的备份。
 
 ## 首次配置与启动
 
@@ -64,10 +64,6 @@ python run.py status
 | Milvus | 19531 |
 
 日常启动用 `python run.py --background`。查看日志用 `python run.py logs api --lines 80` 或 `python run.py logs rag-worker -f`。停止应用用 `python run.py stop`，同时停止基础设施并保留数据卷用 `python run.py stop --infra`。
-
-## 配置模型服务
-
-管理员可在账号菜单的「模型配置」中填写自己的服务地址、模型名称与推理参数。请在本地配置所需密钥。
 
 ## Windows 本机工作空间
 
